@@ -16,7 +16,7 @@ const STATUS = { created: 'Waiting for payment', captured: 'Paid, pending final 
 const REVIEW_TEXT = 'Your payment is being reviewed. Contact Support if you need assistance.';
 function underReview(o) {
   if (o.status !== 'created' || o.provider !== 'nowpayments') return false;
-  if (o.nowpayments?.shortfallHold?.status === 'open') return true;
+  if (require('./nowpayments').openHolds(o).length) return true;
   return require('./nowpayments').paymentsOf(o).some((p) => p.review && !(o.nowpayments.owedBack || []).some((x) => x.paymentId === p.id));
 }
 // What the player sees as the order's state. "Tokens added" only once they really were: a Token

@@ -593,7 +593,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
     let changed = false;
     for (const o of pOrders(db)) {
       for (const p of paymentsOf(o)) if (!p.done && !p.stale && nowMs - Date.parse(p.seenAt || o.nowpayments.createdAt) >= STALE_MS) { p.stale = new Date(nowMs).toISOString(); changed = true; flagOwner(db, o, 'nowpayments_review', 'Order ' + o.id + ': payment ' + p.id + ' was not finished by NOWPayments within 7 days (last status: ' + (p.status || 'unknown') + '). No Tokens were added; check it in NOWPayments.'); }
-      if (o.status === 'created' && o.nowpayments.shortfallHold?.status !== 'open' && nowMs - Date.parse(o.nowpayments.createdAt) >= FAIL_AFTER_MS && !paymentsOf(o).some((p) => !p.done && !p.stale)) {
+      if (o.status === 'created' && !openHolds(o).length && nowMs - Date.parse(o.nowpayments.createdAt) >= FAIL_AFTER_MS && !paymentsOf(o).some((p) => !p.done && !p.stale)) {
         const r = payments.applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:invoice:' + o.nowpayments.invoiceId + ':ended', type: 'failed', orderId: o.id, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
         if (r.applied || r.duplicate) { o.nowpayments.endedAt = o.nowpayments.endedAt || new Date(nowMs).toISOString(); changed = true; }
       }
@@ -623,12 +623,12 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
   }
   // 4. Credits the owner requested for held payments: asked again from NOWPayments first. A
   // network failure leaves the request waiting for the next run; nothing is credited from it.
-  const rechecks = await security.serialize(async () => pOrders(loadDb()).filter((o) => o.nowpayments.shortfallHold?.status === 'open' && o.nowpayments.shortfallHold.approval?.status === 'requested').map((o) => [o.id, o.nowpayments.shortfallHold.paymentId]));
+  const rechecks = await security.serialize(async () => pOrders(loadDb()).flatMap((o) => openHolds(o).filter((h) => h.approval?.status === 'requested').map((h) => [o.id, h.paymentId])));
   for (const [oid, pid] of rechecks) {
     let api;
     try { api = await getPayment(pid, opts); } catch { continue; }
     try {
-      applied += await security.serialize(atomic(async () => { const db = loadDb(), o = pOrders(db).find((x) => x.id === oid); const r = o ? recheckHeld(db, payments, o, api, nowMs) : 0; saveDb(db); return r; }));
+      applied += await security.serialize(atomic(async () => { const db = loadDb(), o = pOrders(db).find((x) => x.id === oid); const r = o ? recheckHeld(db, payments, o, api, nowMs, pid) : 0; saveDb(db); return r; }));
     } catch (e) { dropFailedStep(); console.error('[nowpayments] recheck ' + oid, String(e?.message || e).slice(0, 120)); }
   }
   const settled = await settleWaiting(loadDb, saveDb, opts);
@@ -698,6 +698,16 @@ function applyAnswer(db, payments, a, nowMs) {
 // The saved answer and figures stay with the hold for the refund and reconciliation records. The
 // buyer only sees that the payment is being reviewed.
 const HOLD_FIELDS = ['payment_id', 'invoice_id', 'order_id', 'payment_status', 'pay_currency', 'price_currency', 'price_amount', 'pay_amount', 'actually_paid', 'outcome_amount', 'outcome_currency', 'payout_hash', 'parent_payment_id', 'is_fee_paid_by_user'];
+// One hold per payment, kept in order.nowpayments.holds: an order with several held payments
+// keeps each one traceable and decided on its own, and a hold is never overwritten.
+function holdsOf(order) {
+  const n = order?.nowpayments;
+  if (Array.isArray(n?.holds)) return n.holds;
+  return n?.shortfallHold ? [n.shortfallHold] : []; // a single hold saved before the list existed
+}
+function openHolds(order) { return holdsOf(order).filter((h) => h.status === 'open'); }
+// The hold of one payment, or (without a payment id) the newest hold of the order.
+function holdFor(order, pid = null) { const list = holdsOf(order); return pid ? list.find((h) => h.paymentId === String(pid)) || null : list[list.length - 1] || null; }
 // Why fees may not have been paid on top, or ''.
 function feesNotOnTop(api, fee, k) {
   if (api.is_fee_paid_by_user !== undefined && api.is_fee_paid_by_user !== null && !isTrue(api.is_fee_paid_by_user)) return 'NOWPayments reports this payment without fees paid by the buyer (is_fee_paid_by_user ' + String(api.is_fee_paid_by_user).slice(0, 10) + ').';
@@ -713,8 +723,11 @@ const HOLD_LABEL = { shortfall: 'less than the price arrived', unverified: 'the 
 function holdPayment(db, order, p, pid, api, { why, fee, fees }, nowMs) {
   const n = order.nowpayments, at = new Date(nowMs).toISOString(), k = coin(order.cryptoCoin);
   p.review = 'Held: ' + HOLD_LABEL[why] + '.';
-  if (n.shortfallHold && n.shortfallHold.paymentId === pid && n.shortfallHold.status === 'open') return 0;
-  n.shortfallHold = { paymentId: pid, status: 'open', why, at, fee: { ...fee, at }, api: Object.fromEntries(HOLD_FIELDS.filter((f) => api[f] !== undefined).map((f) => [f, api[f] === null ? null : String(api[f]).slice(0, 100)])) };
+  // A payment is held once; another payment of the same order gets its own hold.
+  if (holdFor(order, pid)) return 0;
+  const earlier = holdsOf(order);
+  delete n.shortfallHold;
+  n.holds = [...earlier, { paymentId: pid, status: 'open', why, at, fee: { ...fee, at }, api: Object.fromEntries(HOLD_FIELDS.filter((f) => api[f] !== undefined).map((f) => [f, api[f] === null ? null : String(api[f]).slice(0, 100)])) }];
   const detail = why === 'shortfall' ? 'the buyer paid ' + fee.asked + ' ' + k.code + ' (price plus fees), but NOWPayments forwarded ' + fee.forwarded + ' ' + k.code + ', ' + fee.shortfall + ' ' + k.code + ' (about $' + usdText(fee.shortfallCents) + ') less than the price (' + fee.price + ').'
     : why === 'unverified' ? 'TokenBlox cannot verify this payment: ' + fee.reason : fees;
   flagOwner(db, order, why === 'shortfall' ? 'nowpayments_shortfall_hold' : 'nowpayments_payment_held', 'Order ' + order.id + ' (payment ' + pid + '): ' + detail + ' No Tokens were added: credit it (checked again with NOWPayments first) or refuse it in Admin → Finance → NOWPayments.');
@@ -905,14 +918,20 @@ function recordOwedReturned(db, actor, orderId, owedId, txid, reason, nowMs = Da
   ownerAudit(db, actor, 'owed_returned', o, why, before, { owedId: x.id, status: x.status, coin: x.coin, amount: x.amount, txid: x.returned.txid });
   return { ok: true, order: o, owed: x };
 }
-// The owner decides a held payment. 'refuse' adds nothing and records what arrived as owed back
-// to the payer (the order ends as failed). 'credit' never credits from the saved answer: it asks
-// for a fresh check, and the payout job (recheckHeld) asks NOWPayments again and credits only when
-// the payment is still finished with the same figures. Once per hold.
-function decideHeld(db, actor, orderId, decision, reason, nowMs = Date.now()) {
+// The owner decides one held payment (opts.paymentId; may be left out when the order has only one
+// open hold). 'credit' never credits from the saved answer: it asks for a fresh check, and the
+// payout job (recheckHeld) asks NOWPayments again and credits only when the payment is still
+// finished with the same figures. 'refuse' adds nothing and records what arrived as owed back to
+// the payer, but only a known amount: NOWPayments' reported amount when it is a valid positive
+// number, else the amount the owner found (opts.amount, in the coin). Without one the refusal is
+// not recorded and the payment stays held with all its evidence. The order ends as failed only
+// when nothing else of it is still held or under way. Once per hold.
+function decideHeld(db, actor, orderId, decision, reason, nowMs = Date.now(), opts = {}) {
   if (!isOwner(actor)) return { error: 'Only the owner can decide a held payment.' };
-  const o = npOrder(db, orderId), h = o?.nowpayments?.shortfallHold;
-  if (!h || h.status !== 'open') return { error: 'No payment of this order is waiting for your decision.' };
+  const o = npOrder(db, orderId);
+  const open = o ? openHolds(o) : [];
+  const h = opts.paymentId ? open.find((x) => x.paymentId === String(opts.paymentId)) : open.length === 1 ? open[0] : null;
+  if (!h) return { error: open.length > 1 && !opts.paymentId ? 'Several payments of this order are held: choose which one.' : 'No payment of this order is waiting for your decision.' };
   if (!['credit', 'refuse'].includes(decision)) return { error: 'Choose credit or refuse.' };
   const why = cleanReason(reason);
   if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
@@ -927,12 +946,25 @@ function decideHeld(db, actor, orderId, decision, reason, nowMs = Date.now()) {
     ownerAudit(db, actor, 'held_credit_requested', o, why, before, { paymentId: h.paymentId, why: h.why || 'shortfall' });
     return { ok: true, order: o, requested: true };
   }
-  recordOwed(db, o, { paymentId: h.paymentId, coin: o.cryptoCoin, amount: h.api.actually_paid, kind: 'shortfall', nowMs });
-  if (o.status === 'created') require('./payments').applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:' + h.paymentId + ':held-refused', type: 'failed', orderId: o.id, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+  // The amount owed back: never a guess.
+  const reported = units(h.api?.actually_paid);
+  const typedText = String(opts.amount ?? '').trim();
+  let owed = reported !== null && reported > 0n ? reported : null, source = 'nowpayments';
+  if (typedText) {
+    const typed = units(typedText);
+    if (typed === null || typed <= 0n || !/^\d+(\.\d{1,18})?$/.test(typedText)) return { error: 'Enter the amount that arrived as a positive number in the coin (for example 0.00016).' };
+    if (owed !== null && typed !== owed) return { error: 'NOWPayments reported ' + unitsText(owed) + ' for this payment. Refuse it with that amount, or check the payment in NOWPayments first.' };
+    owed = typed; source = owed === reported ? 'nowpayments' : 'owner';
+  }
+  if (owed === null) return { error: 'The amount that arrived for payment ' + h.paymentId + ' is not known (NOWPayments did not report a valid amount). Find it in NOWPayments or the wallet and enter it; until then the payment stays held.', needsAmount: true };
+  if (owed > 0n) recordOwed(db, o, { paymentId: h.paymentId, coin: o.cryptoCoin, amount: unitsText(owed), kind: 'shortfall', nowMs });
   if (h.approval?.status === 'requested') h.approval.status = 'withdrawn';
   h.status = 'refused';
-  h.decision = { at, byUserId: actor.id, reason: why.slice(0, 300) };
-  ownerAudit(db, actor, 'held_refused', o, why, { status: 'open' }, { status: h.status, paymentId: h.paymentId, why: h.why || 'shortfall', shortfallCents: h.fee?.shortfallCents ?? null });
+  h.decision = { at, byUserId: actor.id, reason: why.slice(0, 300), owedAmount: unitsText(owed), amountSource: source };
+  // The order ends only when nothing else of it is held or still under way.
+  const busy = openHolds(o).length || paymentsOf(o).some((x) => x.id !== h.paymentId && !x.done && !x.stale);
+  if (o.status === 'created' && !busy) require('./payments').applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:' + h.paymentId + ':held-refused', type: 'failed', orderId: o.id, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+  ownerAudit(db, actor, 'held_refused', o, why, { status: 'open' }, { status: h.status, paymentId: h.paymentId, why: h.why || 'shortfall', shortfallCents: h.fee?.shortfallCents ?? null, owedAmount: unitsText(owed), amountSource: source });
   return { ok: true, order: o };
 }
 // The fields that must not have changed since a payment was held (identity and amounts).
@@ -942,8 +974,8 @@ const sameField = (a, b) => { const x = units(a), y = units(b); return x !== nul
 // when it does not know the payment). Credits only a payment that is still finished, unchanged,
 // and passes every check again; anything else refuses the automatic credit (the hold stays open
 // for the owner). Returns 1 when credited.
-function recheckHeld(db, payments, order, api, nowMs) {
-  const h = order.nowpayments?.shortfallHold, at = new Date(nowMs).toISOString();
+function recheckHeld(db, payments, order, api, nowMs, pid = null) {
+  const h = pid ? holdFor(order, pid) : openHolds(order).find((x) => x.approval?.status === 'requested'), at = new Date(nowMs).toISOString();
   if (!h || h.status !== 'open' || h.approval?.status !== 'requested') return 0;
   const p = paymentsOf(order).find((x) => x.id === h.paymentId);
   const refuse = (text) => {
@@ -994,7 +1026,7 @@ function view(db) {
   const owedDone = owedAll.filter((r) => r.owed.status !== 'open').slice(-20).reverse();
   const totals = {};
   for (const r of owedOpen) totals[r.owed.coin] = (totals[r.owed.coin] || 0n) + (units(r.owed.amount) ?? 0n);
-  const held = all.filter((o) => o.nowpayments.shortfallHold?.status === 'open');
+  const held = all.flatMap((o) => openHolds(o).map((hold) => ({ order: o, hold })));
   return { waiting, refundable, open, held, owedOpen, owedDone, owedTotals: Object.entries(totals).map(([c, u]) => unitsText(u) + ' ' + c), proofReady: Object.fromEntries(COINS.map((k) => [k.id, proofReady(k.id)])), settledBookedCents: require('./journal').balance(db, 'provider:nowpayments:settled'), clearingBookedCents: require('./journal').balance(db, 'provider:nowpayments:clearing') };
 }
 // Coin owed back to payers (open), for one coin: in TokenBlox's wallet, but not TokenBlox's money.
@@ -1012,4 +1044,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld };
+module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };

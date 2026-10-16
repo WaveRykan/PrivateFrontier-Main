@@ -44,6 +44,12 @@
 //      is credited, the hold keeps the answer and figures; the owner's credit is checked again with
 //      NOWPayments and refused when the payment changed, was refunded or is unknown, waits when
 //      NOWPayments does not answer, and credits only an unchanged, finished payment.
+//  17. Several held payments and unknown amounts (review findings): every held payment of one order
+//      keeps its own hold (never overwritten by a later payment, a repeated notification, a repeated
+//      deposit or another job run), is decided on its own by payment id, and the order ends only
+//      when nothing of it is still held. Refusing a payment whose arrived amount NOWPayments did not
+//      report (missing, invalid, zero) records nothing and keeps it held with its evidence until the
+//      owner enters a valid amount; a typed amount must agree with a valid reported one.
 //
 //   node scripts/nowpayments-smoke.js
 const crypto = require('crypto');
@@ -510,7 +516,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       ipn(db, shortRec);
       toWallet(shortRec);
       await sync(9);
-      eq([o3.status, tokensNow(), o3.nowpayments.shortfallHold?.status, o3.nowpayments.shortfallHold?.fee?.shortfallCents], ['created', 1000, 'open', 10], coinName + ': 10¢ of the price did not arrive: held, no Tokens added (only the earlier order\'s 10)');
+      eq([o3.status, tokensNow(), np.holdFor(o3)?.status, np.holdFor(o3)?.fee?.shortfallCents], ['created', 1000, 'open', 10], coinName + ': 10¢ of the price did not arrive: held, no Tokens added (only the earlier order\'s 10)');
       ok((db.finance.riskFlags || []).some((x) => x.type === 'nowpayments_shortfall_hold' && x.detail.includes(o3.id)), coinName + ': the owner is told');
       ok((db.notifications || []).some((x) => x.userId === ALPHA.id && /being reviewed\. Contact Support if you need assistance/.test(x.body || x.text || x.message || JSON.stringify(x))), coinName + ': the buyer is told only that the payment is being reviewed');
       await sync(10); await sync(11);
@@ -761,7 +767,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     const later = ((t) => () => (t += 3 * 60000))(Date.now());
     const run = (fetchImpl = api.fetchImpl) => np.sync(() => db, () => {}, { fetchImpl, nowMs: later() });
     const tokens = () => { const b = finance.poolBalances(db, ALPHA.id); return b.funded + b.funded_pending; };
-    const held = (o) => o.nowpayments.shortfallHold;
+    const held = (o) => np.holdFor(o) || undefined;
     const o = await order(db, api, 'USDT');
     ipn(db, api.pay(o, {}));
     await run();
@@ -833,6 +839,119 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     eq(tokens(), 2000, 'exactly one more order of Tokens');
     // A refused recheck can be requested again, or refused.
     ok(np.decideHeld(db, U(db, OWNER), o2.id, 'refuse', 'Returning it, the amount changed').ok && np.owedOf(o2).some((x) => x.kind === 'shortfall' && x.status === 'open'), 'the owner refuses after a failed recheck: owed back');
+    eq(journal.verify(db), [], 'the books balance');
+  }
+
+  // ---------------- 17. several held payments on one order, and unknown amounts ----------------
+  {
+    const db = world();
+    const later = ((t) => () => (t += 3 * 60000))(Date.now());
+    const run = (fetchImpl = api.fetchImpl) => np.sync(() => db, () => {}, { fetchImpl, nowMs: later() });
+    const tokens = () => { const b = finance.poolBalances(db, ALPHA.id); return b.funded + b.funded_pending; };
+    const OWN = () => U(db, OWNER);
+    const q = help.quoteText(1299, 'usdterc20');
+    // Two payments of the same order, each held for its own reason.
+    const o = await order(db, api, 'USDT');
+    const r1 = api.pay(o, {});
+    r1.is_fee_paid_by_user = false;
+    ipn(db, r1); await run();
+    const pid1 = String(r1.payment_id);
+    const first = JSON.parse(JSON.stringify(np.holdFor(o, pid1)));
+    eq([o.status, np.openHolds(o).length, first.why], ['created', 1, 'fees'], 'first payment held');
+    const r2 = api.pay(o, {});
+    delete r2.outcome_amount;
+    ipn(db, r2); await run();
+    const pid2 = String(r2.payment_id);
+    eq([o.status, np.openHolds(o).map((h) => [h.paymentId, h.why])], ['created', [[pid1, 'fees'], [pid2, 'unverified']]], 'second payment held separately; the first hold is still there');
+    eq(np.holdFor(o, pid1), first, 'the first hold is unchanged (not overwritten)');
+    eq(o.nowpayments.shortfallHold, undefined, 'no single hold field is used');
+    // Repeated notifications and job runs never add or replace a hold.
+    ipn(db, r1); ipn(db, r2); ipn(db, r1);
+    await run(); await run();
+    eq(np.holdsOf(o).length, 2, 'repeated notifications and runs: still exactly two holds');
+    eq(np.holdFor(o, pid1), first, 'the first hold is still unchanged');
+    // A repeated deposit to the first payment's address is owed back, never held over another.
+    const r3 = api.pay(o, { parent: pid1 });
+    ipn(db, r3); await run();
+    eq([np.holdsOf(o).length, np.owedOf(o).filter((x) => x.paymentId === String(r3.payment_id)).map((x) => x.kind)], [2, ['repeat']], 'a repeated deposit: owed back, the two holds untouched');
+    // The admin page lists each held payment with its own id and forms.
+    const fh = require('../lib/financehtml');
+    const panel = String(fh.nowpaymentsPanel(db, true, ''));
+    ok(panel.includes('name="paymentId" value="' + pid1 + '"') && panel.includes('name="paymentId" value="' + pid2 + '"'), 'Admin → Finance shows both held payments, each with its own forms');
+    ok(!/name="amount"/.test(panel), 'no amount field while NOWPayments reported a valid amount for each');
+    // Deciding needs the payment when several are held.
+    ok(/Several payments of this order are held/.test(np.decideHeld(db, OWN(), o.id, 'refuse', 'Refusing one of the payments').error || ''), 'no payment id with two open holds: refused, choose which one');
+    ok(/No payment of this order/.test(np.decideHeld(db, OWN(), o.id, 'refuse', 'Refusing a payment that is not held', Date.now(), { paymentId: String(r3.payment_id) }).error || ''), 'a payment id that is not held: refused');
+    eq(np.openHolds(o).length, 2, 'nothing changed by the refused decisions');
+    // Credit the second payment only: rechecked with NOWPayments, the first stays held.
+    ok(np.decideHeld(db, OWN(), o.id, 'credit', 'Checked the second payment with NOWPayments', Date.now(), { paymentId: pid2 }).requested, 'credit requested for the second payment');
+    eq([np.holdFor(o, pid1).approval, np.holdFor(o, pid2).approval.status], [undefined, 'requested'], 'only the chosen payment\'s credit is requested');
+    await run();
+    eq([o.status, np.holdFor(o, pid2).status, np.holdFor(o, pid1).status, tokens()], ['captured', 'credited', 'open', 1000], 'the second payment is credited once; the first is still held for a decision');
+    // The first can no longer be credited (the order is paid); refusing it owes it back, the order stays paid.
+    ok(/no longer waiting for payment/.test(np.decideHeld(db, OWN(), o.id, 'credit', 'Trying to credit the other one too', Date.now(), { paymentId: pid1 }).error || ''), 'crediting the other one too: refused (the order is paid)');
+    const ref1 = np.decideHeld(db, OWN(), o.id, 'refuse', 'The order was paid by the other payment');
+    ok(ref1.ok, 'with one open hold left, the payment id may be left out');
+    eq([o.status, np.holdFor(o, pid1).status, np.holdFor(o, pid1).decision.amountSource, np.owedOf(o).filter((x) => x.paymentId === pid1).map((x) => [x.kind, x.amount, x.status])], ['captured', 'refused', 'nowpayments', [['shortfall', String(r1.actually_paid), 'open']]], 'first payment refused: its amount owed back on its own, the order stays paid');
+    eq(np.owedOf(o).filter((x) => x.paymentId === pid2).length, 0, 'nothing owed for the credited payment');
+    eq(tokens(), 1000, 'Tokens: exactly one order');
+
+    // Missing, invalid or zero amounts: the refusal waits for a known amount.
+    for (const [label, mutate] of [['missing', (h) => { delete h.api.actually_paid; }], ['invalid', (h) => { h.api.actually_paid = 'n/a'; }], ['zero', (h) => { h.api.actually_paid = '0'; }]]) {
+      const ox = await order(db, api, 'USDT');
+      const rx = api.pay(ox, {});
+      rx.is_fee_paid_by_user = false;
+      ipn(db, rx); await run();
+      const h = np.holdFor(ox);
+      mutate(h);
+      const evidence = JSON.stringify(h);
+      const flags = (db.finance.riskFlags || []).length;
+      const r = np.decideHeld(db, OWN(), ox.id, 'refuse', 'Refusing it, the fees were not paid');
+      ok(r.error && r.needsAmount && /not known/.test(r.error), label + ' amount: the refusal is not recorded (' + (r.error || '').slice(0, 60) + '…)');
+      eq([ox.status, h.status, np.owedOf(ox).length, JSON.stringify(h), (db.finance.riskFlags || []).length], ['created', 'open', 0, evidence, flags], label + ' amount: still held, nothing owed, the order still open, the evidence unchanged');
+      ok(String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), ox)).includes('Your payment is being reviewed'), label + ' amount: the buyer still sees it under review');
+      const row = String(require('../lib/financehtml').nowpaymentsPanel(db, true, '')).split('<tr>').find((x) => x.includes('value="' + h.paymentId + '"') && x.includes('hold-refuse')) || '';
+      ok(/name="amount"[^>]*required/.test(row) && /did not report a valid amount/.test(row), label + ' amount: Admin → Finance asks for the amount that arrived');
+      for (const bad of ['abc', '-1', '0', '0.0', '1e3', '1.2.3', '0.' + '1'.repeat(19)]) ok(/positive number/.test(np.decideHeld(db, OWN(), ox.id, 'refuse', 'Refusing with a typed amount', Date.now(), { amount: bad }).error || ''), label + ' amount: typed "' + bad + '" refused');
+      eq([ox.status, h.status, np.owedOf(ox).length], ['created', 'open', 0], label + ' amount: invalid typed amounts change nothing');
+      // Still not expired by the job while held.
+      await run();
+      eq(ox.status, 'created', label + ' amount: the job does not end the order while it is held');
+      const done = np.decideHeld(db, OWN(), ox.id, 'refuse', 'Found 13.5 USDT arrived in the wallet', Date.now(), { amount: '13.5' });
+      ok(done.ok, label + ' amount: refused with the amount the owner found');
+      eq([ox.status, h.status, h.decision.owedAmount, h.decision.amountSource, np.owedOf(ox).map((x) => [x.kind, x.amount, x.status])], ['failed', 'refused', '13.5', 'owner', [['shortfall', '13.5', 'open']]], label + ' amount: owed back exactly what the owner entered; the order fails');
+      ok(db.auditLog.some((x) => x.action === 'finance_nowpayments_held_refused' && x.targetId === ox.id && x.after?.amountSource === 'owner' && x.after?.owedAmount === '13.5'), label + ' amount: the audit names the amount and that the owner entered it');
+    }
+    // A typed amount must agree with a valid amount NOWPayments reported.
+    const oy = await order(db, api, 'USDT');
+    const ry = api.pay(oy, {});
+    ry.is_fee_paid_by_user = false;
+    ipn(db, ry); await run();
+    ok(/NOWPayments reported/.test(np.decideHeld(db, OWN(), oy.id, 'refuse', 'Refusing with a different amount', Date.now(), { amount: '1' }).error || ''), 'a typed amount different from NOWPayments\' valid figure: refused');
+    eq([oy.status, np.holdFor(oy).status], ['created', 'open'], 'nothing changed');
+    ok(np.decideHeld(db, OWN(), oy.id, 'refuse', 'Refusing with the same amount typed', Date.now(), { amount: String(ry.actually_paid) }).ok && np.holdFor(oy).decision.amountSource === 'nowpayments', 'the same amount typed: accepted as NOWPayments\' figure');
+
+    // Refusing one of two holds while the other is still open: the order stays open.
+    const oz = await order(db, api, 'USDT');
+    const z1 = api.pay(oz, {}); z1.is_fee_paid_by_user = false; ipn(db, z1); await run();
+    const z2 = api.pay(oz, {}); z2.is_fee_paid_by_user = false; ipn(db, z2); await run();
+    eq(np.openHolds(oz).length, 2, 'two held payments');
+    ok(np.decideHeld(db, OWN(), oz.id, 'refuse', 'Refusing the first payment only', Date.now(), { paymentId: String(z1.payment_id) }).ok, 'the first refused');
+    eq([oz.status, np.openHolds(oz).map((h) => h.paymentId), np.owedOf(oz).map((x) => x.paymentId)], ['created', [String(z2.payment_id)], [String(z1.payment_id)]], 'the order stays open while the second is held; only the first is owed back');
+    await run();
+    eq(oz.status, 'created', 'the job does not end it while the second is held');
+    ok(np.decideHeld(db, OWN(), oz.id, 'refuse', 'Refusing the second payment too', Date.now(), { paymentId: String(z2.payment_id) }).ok, 'the second refused');
+    eq([oz.status, np.owedOf(oz).map((x) => [x.paymentId, x.kind, x.status])], ['failed', [[String(z1.payment_id), 'shortfall', 'open'], [String(z2.payment_id), 'shortfall', 'open']]], 'then the order fails; each payment owed back on its own');
+    ok(np.decideHeld(db, OWN(), oz.id, 'refuse', 'Refusing the same payment again', Date.now(), { paymentId: String(z1.payment_id) }).error, 'a decided hold is never decided again');
+    eq(np.owedOf(oz).length, 2, 'never owed twice');
+    // A hold saved before the list existed is still found and decided.
+    const ol = await order(db, api, 'USDT');
+    const rl = api.pay(ol, {}); rl.is_fee_paid_by_user = false; ipn(db, rl); await run();
+    ol.nowpayments.shortfallHold = ol.nowpayments.holds[0]; delete ol.nowpayments.holds;
+    eq(np.openHolds(ol).map((h) => h.paymentId), [String(rl.payment_id)], 'an older single hold is still read');
+    const rl2 = api.pay(ol, {}); rl2.is_fee_paid_by_user = false; ipn(db, rl2); await run();
+    eq([np.holdsOf(ol).map((h) => h.paymentId), ol.nowpayments.shortfallHold], [[String(rl.payment_id), String(rl2.payment_id)], undefined], 'a new hold keeps the older one in the list');
+    eq(tokens(), 1000, 'no held payment added Tokens');
     eq(journal.verify(db), [], 'the books balance');
   }
 

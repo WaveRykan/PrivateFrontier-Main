@@ -147,7 +147,7 @@ async function handle(ctx) {
         : act === 'received' ? np.confirmReceived(db, auth.user, oid, body.txid, body.reason)
           : act === 'returned' ? np.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
             : act === 'payment' ? np.addPaymentId(db, auth.user, oid, body.paymentId, body.reason)
-              : act === 'hold-credit' || act === 'hold-refuse' ? np.decideHeld(db, auth.user, oid, act === 'hold-credit' ? 'credit' : 'refuse', body.reason)
+              : act === 'hold-credit' || act === 'hold-refuse' ? np.decideHeld(db, auth.user, oid, act === 'hold-credit' ? 'credit' : 'refuse', body.reason, Date.now(), { paymentId: body.paymentId, amount: body.amount })
               : np.allowAgain(db, auth.user, oid, body.reason);
     if (!r.error) saveDb(db);
     const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.', 'hold-credit': 'Credit requested: NOWPayments is asked again within two minutes; the Tokens are added only if the payment is still finished and unchanged.', 'hold-refuse': 'Refused: no Tokens were added, and what arrived is recorded as owed back to the payer.' }[act];
