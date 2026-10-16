@@ -216,7 +216,7 @@ async function step(name, fn) {
     assert.equal(finance.spendable(d, U.alpha.id), 0, 'clearing Tokens are not spendable');
     const c = await post('alpha', '/matches/create', { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: '5', cashEntryDollars: '5', acceptCashTerms: '1', platformPreference: 'both', visibility: 'public' });
     assert.equal(c.status, 400);
-    assert.match(c.body, /reserves|Real money is not available/);
+    assert.match(c.body, /Real Money is temporarily unavailable|Real money is not available/); assert.doesNotMatch(c.body, /reserves/);
   });
 
   let capitalId;

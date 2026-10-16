@@ -99,7 +99,7 @@ const { chromium, exe } = require('./browser')('shop preview check');
       const said2 = await page.evaluate(() => (document.querySelector('.notice,.flash,[role=status]')?.textContent || '').trim());
       console.log(`${label}: gift ${giftId} → "${said2.slice(0, 90)}"`);
       const rivalAfter = owned(ids.jinx.id, field);
-      if (!/shared|same internet/i.test(said2) && !(rivalAfter.includes(giftId) && rivalAfter.length === rivalBefore.length + 1)) problems.push(`${label}: the gift did not arrive and the shop did not say why ("${said2}")`);
+      if (!/between these accounts are not allowed/i.test(said2) && !(rivalAfter.includes(giftId) && rivalAfter.length === rivalBefore.length + 1)) problems.push(`${label}: the gift did not arrive and the shop did not say why ("${said2}")`);
 
       // A sticker: one preview, no "now".
       await page.goto(base + '/shop?tab=stickers', { waitUntil: 'load' });

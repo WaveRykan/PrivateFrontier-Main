@@ -106,11 +106,11 @@ function withHistory(payments, journal, db) {
     // Pages.
     const owner = db.users[0], alpha = db.users[1], bravo = db.users[2];
     const ph = require('../lib/paymenthtml');
-    ok(/Crypto \(Plisio\) · USDT/.test(String(ph.ordersPage(db, alpha))), 'the player\'s orders still name the method');
+    ok(/Crypto \(Plisio\) · Tether \(USDT\)/.test(String(ph.ordersPage(db, alpha))), 'the player\'s orders still name the method');
     const waitingPage = String(ph.orderPage(db, alpha, made.waiting));
     ok(/Plisio crypto checkout has been discontinued/.test(waitingPage) && waitingPage.includes('href="/support"'), 'an unpaid Plisio order explains itself and points to Support');
     ok(!waitingPage.includes(made.waiting.id + '/pay"') && !waitingPage.includes(made.waiting.id + '/cancel"') && !waitingPage.includes('plisio.net') && !/Nothing was charged/i.test(waitingPage), 'no payment page, no cancel, no Plisio link, no claim that nothing was charged');
-    ok(/1\.5 USDT received for this order was not added as Tokens/.test(String(ph.orderPage(db, bravo, made.feeKnown))), 'money owed back on a Plisio order is still shown to the player');
+    ok(/1\.5 USDT on the Ethereum network \(ERC-20\) received for this order was not added as Tokens/.test(String(ph.orderPage(db, bravo, made.feeKnown))), 'money owed back on a Plisio order is still shown to the player');
     let fin = String(require('../lib/financehtml').financePage(db, owner, { mfaAt: new Date().toISOString() }, ''));
     ok(/Plisio history/.test(fin) && /2 confirmed but not settled, 1 amount\(s\) owed back, 1 unpaid/.test(fin), 'Admin → Finance shows what is open from Plisio');
     ok(/earlier Plisio order/.test(fin) && !/webhook\/plisio|PLISIO_/.test(fin), 'Plisio is listed as removed; no Plisio setup or callback address');

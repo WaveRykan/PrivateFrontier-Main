@@ -667,7 +667,7 @@ const cashIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'
   const db = cashDb();
   appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100000, type: 'test_credit' });
   const r = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5' }, { testCash: true });
-  assert.ok(/Promotional Tokens can’t be used/.test(r.error || ''), 'test A: 1,000 free Tokens cannot enter a cash match');
+  assert.ok(/promotional Tokens can’t be used/.test(r.error || ''), 'test A: 1,000 free Tokens cannot enter a cash match');
   const fromRequest = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5', _testCash: '1', testCash: '1' });
   assert.ok(/not available/.test(fromRequest.error || ''), 'the test switch can never come from a request');
   assert.equal(db.matches.length, 0);
@@ -677,7 +677,7 @@ const cashIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'
   const db = cashDb();
   const o = order(db, 'usr_01');
   webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_pend', amountCents: 729 });
-  assert.ok(/Promotional Tokens/.test(cash.stakeProblem(db, db.users[0], 500, { testOverride: true })), 'Tokens still clearing cannot back a cash stake');
+  assert.ok(/Pending, legacy and promotional Tokens/.test(cash.stakeProblem(db, db.users[0], 500, { testOverride: true })), 'Tokens still clearing cannot back a cash stake');
 })();
 
 (function testDOneFundedSettlement() {

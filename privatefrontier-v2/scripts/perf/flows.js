@@ -116,7 +116,7 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       const list = await o.ctx.newPage();
       await list.goto(base + '/wallet/orders');
       const listText = await list.locator('main').innerText();
-      expect(/Crypto \(NOWPayments\) · BTC/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
+      expect(/Crypto \(NOWPayments\) · Bitcoin \(BTC\)/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
       await list.close();
 
       // USDT after a failed Bitcoin attempt: a new USDT order, and NOWPayments' page opens.

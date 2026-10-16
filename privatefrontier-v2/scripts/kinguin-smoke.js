@@ -361,10 +361,10 @@ const server = http.createServer((req, res) => {
     const lonely = 'usr_04';
     db.users.push(user(lonely, 'Delta')); normalizeDb(db); seen(U(lonely), 'US');
     appendLedger(db, { legacySeed: true, userId: lonely, amountCents: 5000, type: 'test_credit' });
-    ok(/unlocked/.test(gs.buy(db, U(lonely), card.id, { requestKey: rk(), req: from('US') }).error), 'legacy Tokens cannot buy');
+    ok(/available Tokens/.test(gs.buy(db, U(lonely), card.id, { requestKey: rk(), req: from('US') }).error), 'legacy Tokens cannot buy');
     const tx = finance.credit(db, { userId: lonely, amountCents: 5000, type: 'payment_credit', pool: 'funded_pending', fundingRef: 'kg_pending_1' });
     journal.post(db, { kind: 'test_clearing', lines: [{ account: 'provider:testpay:clearing', currency: 'USD', amount: 5000 }, { account: 'player:' + lonely + ':token_backing', currency: 'USD', amount: -5000 }] });
-    ok(tx && /unlocked/.test(gs.buy(db, U(lonely), card.id, { requestKey: rk(), req: from('US') }).error), 'Tokens still clearing cannot buy');
+    ok(tx && /available Tokens/.test(gs.buy(db, U(lonely), card.id, { requestKey: rk(), req: from('US') }).error), 'Tokens still clearing cannot buy');
     ok(require('../lib/promo').balance(db, lonely) === 0, 'Bonus Tokens are a separate ledger and are never offered here');
     // Kinguin switched off while an order waits: the Tokens come back before anything is placed.
     const r = gs.buy(db, U('usr_01'), steam.id, { requestKey: rk(), req: from('DE') });

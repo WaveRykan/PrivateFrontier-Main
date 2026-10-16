@@ -379,7 +379,7 @@ function playOneVsOne(db, a, b, winner) {
   assert.ok(Date.parse(a.vipUntil) - firstUntil >= 29 * 86400000, 'buying VIP again adds another 30 days');
   assert.match(shop.sendTip(db, a, a, 100).error, /yourself/);
   assert.match(shop.sendTip(db, a, b, 10).error, /smallest tip/);
-  assert.match(shop.sendTip(db, a, b, 100, { sharedNetwork: true }).error, /same internet connection/);
+  assert.match(shop.sendTip(db, a, b, 100, { sharedNetwork: true }).error, /Tips between these accounts are not allowed/);
   a.createdAt = new Date().toISOString();
   assert.match(shop.sendTip(db, a, b, 100).error, /New accounts/);
   a.createdAt = old;

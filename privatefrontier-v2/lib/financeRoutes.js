@@ -139,7 +139,7 @@ async function handle(ctx) {
   // NOWPayments: record a refund made by hand, record an unclear fee, confirm a payment reached the
   // wallet, let a set-aside payment be checked again, record money owed back as returned, or add a
   // payment id whose notification never arrived.
-  const npAct = pathname.match(/^\/admin\/finance\/nowpayments\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|received|allow|returned|payment)$/);
+  const npAct = pathname.match(/^\/admin\/finance\/nowpayments\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|received|allow|returned|payment|hold-credit|hold-refuse)$/);
   if (npAct) {
     const np = require('./nowpayments'), [, oid, act] = npAct;
     const r = act === 'refund' ? np.recordManualRefund(db, auth.user, oid, body.reason)
@@ -147,10 +147,11 @@ async function handle(ctx) {
         : act === 'received' ? np.confirmReceived(db, auth.user, oid, body.txid, body.reason)
           : act === 'returned' ? np.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
             : act === 'payment' ? np.addPaymentId(db, auth.user, oid, body.paymentId, body.reason)
+              : act === 'hold-credit' || act === 'hold-refuse' ? np.decideHeld(db, auth.user, oid, act === 'hold-credit' ? 'credit' : 'refuse', body.reason)
               : np.allowAgain(db, auth.user, oid, body.reason);
     if (!r.error) saveDb(db);
-    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.' }[act];
-    return back(r.error || done, act === 'returned' ? '#nowpayments-owed' : act === 'payment' ? '#nowpayments-open' : '#nowpayments');
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.', 'hold-credit': 'Credited: the order\'s Tokens were added; the difference is booked as a provider fee when it settles.', 'hold-refuse': 'Refused: no Tokens were added, and what arrived is recorded as owed back to the payer.' }[act];
+    return back(r.error || done, act === 'returned' ? '#nowpayments-owed' : act === 'payment' ? '#nowpayments-open' : act.startsWith('hold-') ? '#nowpayments-held' : '#nowpayments');
   }
   // Plisio history (Plisio was removed, October 2026; lib/plisioHistory.js, no Plisio calls).
   const pHist = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|settle|returned)$/);

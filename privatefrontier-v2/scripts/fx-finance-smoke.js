@@ -282,7 +282,7 @@ const reading = (db, minsAgo, usdtCents, btcCents) => {
     ok(cash.reserveWatch(db) !== undefined && !(db.securityEvents || []).some((e) => /finance_(verified_short|holdings_unverified)/.test(e.type)), 'first observation (unverified) is silent');
     reading(db, 5, 60000, 0);
     eq(economy.position(db).verified.state, 'short', 'short');
-    eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'Cash-prize matches are paused while TokenBlox checks its balances.', 'new cash stakes are refused');
+    eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'Cash-prize matches are temporarily unavailable. Your balance is safe; try again later.', 'new cash stakes are refused (players are not told why)');
     eq(cash.withdrawalProblem(db, U(db, CHARLIE), 2000, { req: EDGE }), '', 'a $20 withdrawal is still allowed');
     ok(/Not enough available business funds/.test(fa.grant(db, U(db, OWNER), { kind: 'funded_tokens', recipientId: ALPHA.id, amount: 1, reason: 'test grant short' }).error || ''), 'a 1 Token grant is refused');
     cash.reserveWatch(db);
@@ -294,7 +294,7 @@ const reading = (db, minsAgo, usdtCents, btcCents) => {
     reading(db, 1, 84000, 20000);
     cash.reserveWatch(db);
     ok(db.notifications.some((n) => n.userId === OWNER.id && n.title === 'Balances verified again'), '"verified again" once the reading recovers');
-    eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'You need $5.00 of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.', 'stakes are checked as usual again');
+    eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'You need $5.00 of Real Money or available Tokens. Pending, legacy and promotional Tokens can’t be used in cash-prize matches.', 'stakes are checked as usual again');
   });
 
   console.log('C. FIN-2 wind-down');
@@ -352,7 +352,7 @@ const reading = (db, minsAgo, usdtCents, btcCents) => {
     eq(cash.withdrawalProblem(db, U(db, BRAVO), 2000, { req: EDGE }), 'Real-money activity is paused.', 'and withdrawal requests');
     db.settings.finance.emergencyPause = false;
     db.securityState = { lastIssues: [{ key: 'x', severity: 'critical' }] };
-    eq(cash.exitOpen(db).error, 'Real-money activity is paused while TokenBlox checks its records.', 'a critical integrity issue closes exits');
+    eq([cash.exitOpen(db).error, cash.exitOpen(db).reason], ['Real Money is temporarily unavailable. Your balance is safe; try again later.', 'integrity'], 'a critical integrity issue closes exits (the reason is for Admin only)');
     db.securityState = { lastIssues: [{ key: 'escrow_mismatch:x', severity: 'high' }] };
     ok(cash.exitOpen(db).ok, 'a high issue does not');
   });

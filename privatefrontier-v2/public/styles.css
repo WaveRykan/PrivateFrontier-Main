@@ -7830,3 +7830,14 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 @keyframes roleGlowLow{0%,100%{opacity:1}50%{opacity:0}}
 @keyframes roleGlowHigh{0%,100%{opacity:0}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.role-tag-wrap::before,.role-tag-wrap::after{animation:none}.role-tag-wrap::before{box-shadow:0 0 12px rgba(var(--rg),var(--rg-rest))}.role-tag-wrap::after{opacity:0}}
+
+/* Customer information layer (October 2026): the Wallet's Tokens by type (Available / Pending /
+   Legacy, each saying whether it is backed) and the payment-hold notice. One compact row. */
+.token-kinds{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:flex-start;margin:0 0 12px;padding:10px 14px;border:1px solid var(--line,rgba(255,255,255,.12));border-radius:12px;background:var(--panel,rgba(14,18,30,.92))}
+.token-kinds>div{display:grid;grid-template-columns:auto auto;column-gap:8px;align-items:baseline;min-width:0;max-width:300px}
+.token-kinds dt{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#9aa4b8)}
+.token-kinds dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+.token-kinds small{grid-column:1/-1;font-size:12px;color:var(--muted,#9aa4b8);line-height:1.35}
+.token-kinds p{flex-basis:100%;margin:0;font-size:12px;color:var(--muted,#9aa4b8)}
+.hold-bar a{text-decoration:underline}
+@media(max-width:760px){.token-kinds>div{max-width:none;flex:1 1 100%}}

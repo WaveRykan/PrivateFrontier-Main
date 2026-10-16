@@ -27,7 +27,7 @@ function checkoutGate(db, user, nowMs = Date.now()) {
   if (playersInFlight.has(user.id)) return 'Your payment page is being prepared. Try again in a moment.';
   if (invoiceInFlight.size >= CHECKOUT_PARALLEL) return 'Many payments are being started right now. Nothing was charged. Try again in a few seconds.';
   const opened = (db.finance?.orders || []).filter((o) => o.userId === user.id && o.checkoutStartedAt && nowMs - Date.parse(o.checkoutStartedAt) < BURST_MS).map((o) => Date.parse(o.checkoutStartedAt));
-  if (opened.length >= BURST_COUNT) { const wait = Math.ceil((Math.max(...opened) + BURST_GAP_MS - nowMs) / 1000); if (wait > 0) return 'You opened many payment pages in a short time. Nothing was charged. Wait ' + wait + ' seconds before opening another one.'; }
+  if (opened.length >= BURST_COUNT) { const wait = Math.ceil((Math.max(...opened) + BURST_GAP_MS - nowMs) / 1000); if (wait > 0) return 'Please wait ' + wait + ' seconds before opening another payment page. Nothing was charged.'; }
   return '';
 }
 

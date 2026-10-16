@@ -261,7 +261,7 @@ function stuckHeadRecovery() {
     assert.equal(count(db, 'ledger_tampered'), 1, 'the first rollback is reported');
     assert.equal(db.settings.maintenance.transactions, true, 'and pauses Token actions');
     assert.equal(tamper(db)?.head, true, 'as a head-only problem: every seal checks out');
-    assert.match(cash.open(db).error || '', /checks its records/, 'real money closes');
+    assert.equal(cash.open(db).reason, 'integrity', 'real money closes');
     assert.throws(() => security.resealLedger(db), /paid Tokens/);
 
     // The owner resumes Token actions; ordinary saves neither re-report nor clear it.
@@ -304,7 +304,7 @@ function stuckHeadRecovery() {
     spend(); const copyC = fs.readFileSync(dbFile); spend();
     swapIn(copyC); db = store.loadDb(); store.saveDb(db);
     assert.equal(count(db, 'ledger_tampered'), 3);
-    assert.match(cash.open(db).error || '', /checks its records/);
+    assert.equal(cash.open(db).reason, 'integrity');
 
     // A broken entry seal is never accepted this way: the head stays as it is.
     const edited = JSON.parse(fs.readFileSync(dbFile, 'utf8'));

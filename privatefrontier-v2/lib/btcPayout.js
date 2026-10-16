@@ -391,7 +391,7 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       const found = all.filter((f) => !known.has(f.txid));
       if (!found.length) continue;
       w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
-      require('./payments').hold(db, w.userId, 'Bitcoin reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review');
+      require('./payments').hold(db, w.userId, 'Bitcoin reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review', 'a payment on your account needs a check');
       log(db, null, 'late_transfer_after_refund', w, { found });
       require('./economy').alertOwners(db, 'finance_btc_payout_late_transfer', 'Bitcoin went out after a "not sent" refund', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was refunded, but Bitcoin then reached the player: ' + found.map((f) => f.txid).join(', ') + '. The player may have been paid twice. Their account is on a payment hold (no withdrawals) until you review it.');
       n++;

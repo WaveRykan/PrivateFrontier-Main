@@ -50,9 +50,9 @@ function section(title, icon, cards, ctx, { note = '', viewAll = '' } = {}) {
 function countryBox(user, loc) {
   const name = (c) => esc(countries.NAME.get(c) || c);
   if (loc.status === 'verified') return `<div class="gc-country ok"><small>YOUR COUNTRY</small><b>${name(loc.country)} · Verified</b><span>${loc.reason === 'override' ? 'Confirmed by staff.' : 'From where you connect.'} Wrong? <a href="/support">Contact support</a>.</span></div>`;
-  const why = loc.reason === 'changed' ? 'Your country changed recently, so cards limited to certain countries are paused' + (loc.until ? ' until ' + base.localTime(loc.until, 'date') : '') + '.'
-    : loc.reason === 'mismatch' ? 'The country you chose (' + name(loc.declared) + ') does not match where you connect from (' + name(loc.detected) + ').'
-    : 'We cannot confirm where you connect from (unknown location, a VPN or Tor).';
+  const why = loc.reason === 'changed' ? 'We can’t confirm your country yet, so cards limited to certain countries are paused' + (loc.until ? ' until ' + base.localTime(loc.until, 'date') : '') + '.'
+    : loc.reason === 'mismatch' ? 'We can’t confirm the country you chose (' + name(loc.declared) + ') yet.'
+    : 'We can’t confirm your country right now.';
   return `<div class="gc-country"><small>YOUR COUNTRY</small><b>${loc.country ? name(loc.country) + ' · ' : ''}Unverified</b><span>${why} Gift cards for every country still work. <a href="/support">Contact support</a> if this stays wrong.</span>
     <form method="post" action="/settings/residency" class="gc-country-form"><input type="hidden" name="back" value="gift-cards"><select name="country" aria-label="Your country"><option value="">Choose your country</option>${countries.COUNTRIES.map((c) => `<option value="${c.code}"${user.residency?.code === c.code ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select><button class="secondary small" type="submit">Confirm</button></form></div>`;
 }
@@ -90,7 +90,7 @@ function storePage(db, user, { q = '', category = '', message = '', ok = false, 
     ${rows}
     <p class="shop-note">Each code works once, only in the region shown on the card. If a code does not work, <a href="/support">contact support</a>. Brand names belong to their owners.</p>
     </div>
-    <aside class="gc-side"><div class="gc-balance"><small>UNLOCKED BALANCE</small><b>${tokens(gs.unlockedBalance(db, user.id))}</b><span>Backed Tokens that have cleared. Tokens still clearing and legacy Tokens can't buy gift cards.</span><a href="/gift-cards/mine">My gift cards (${mine}) ›</a></div>${countryBox(user, loc)}<nav class="gc-cats" aria-label="Gift card categories"><small>CATEGORIES</small>${cats}</nav></aside>
+    <aside class="gc-side"><div class="gc-balance"><small>AVAILABLE TOKENS</small><b>${tokens(gs.unlockedBalance(db, user.id))}</b><span>Backed Tokens that are ready to use. Pending and legacy Tokens can't buy gift cards.</span><a href="/gift-cards/mine">My gift cards (${mine}) ›</a></div>${countryBox(user, loc)}<nav class="gc-cats" aria-label="Gift card categories"><small>CATEGORIES</small>${cats}</nav></aside>
   </main>` });
 }
 
@@ -112,7 +112,9 @@ function myCardsPage(db, user, { message = '', ok = false, loc } = {}) {
   const supplier = require('./kinguin').openOrdersFor(db, user.id).map((o) => {
     const card = gs.cardById(db, o.cardId) || { brand: o.brand, name: o.name, where: [], color: '#1e1e24', category: '' };
     const failed = o.status === 'Failed';
-    return `<article class="gc-mine-row">${art(db, card)}<div class="gc-mine-main"><b>${esc(o.name)}</b><small>Bought ${base.localTime(o.createdAt, 'short')} · ${tokens(o.priceCents)}</small><span class="gc-supplier ${failed ? 'failed' : 'pending'}">${failed ? 'Failed · your ' + esc(money(o.priceCents)) + ' were returned' : 'Pending · our supplier is sending your code, usually within a few minutes'}</span><a class="gc-help" href="/support">Problem with this card? Contact support</a></div></article>`;
+    // Past 30 minutes the player is told it is taking longer (never how it is being checked).
+    const late = !failed && Date.now() - Date.parse(o.createdAt || 0) > 30 * 60000;
+    return `<article class="gc-mine-row">${art(db, card)}<div class="gc-mine-main"><b>${esc(o.name)}</b><small>Bought ${base.localTime(o.createdAt, 'short')} · ${tokens(o.priceCents)}</small><span class="gc-supplier ${failed ? 'failed' : 'pending'}">${failed ? 'Failed · your ' + esc(money(o.priceCents)) + ' were returned' : (late ? 'Pending · this is taking longer than usual; we\'re checking it' : 'Pending · our supplier is sending your code, usually within a few minutes')}</span><a class="gc-help" href="/support">Problem with this card? Contact support</a></div></article>`;
   }).join('');
   return base.layout({ title: 'My gift cards', user, active: 'giftstore', body: `<main class="app-shell gc-page">${notice(message, ok)}
     <section class="page-head"><div><div class="eyebrow">GIFT CARDS</div><h1>My gift cards</h1><p class="muted">Every gift card you bought or won. Codes stay hidden until you reveal them. Keep them private: anyone with a code can use it.</p></div><a class="button secondary small" href="/gift-cards">← Gift card store</a></section>

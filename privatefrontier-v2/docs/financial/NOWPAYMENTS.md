@@ -130,7 +130,7 @@ Helius not answering, slow, answering an error, not on mainnet, or answers that 
 
 **Fees are the buyer's; TokenBlox checks every payment anyway.** NOWPayments does not promise in writing that the forwarded amount always equals the price (network fees are estimated when the payment is made). So each credited payment compares what NOWPayments forwarded (`outcome_amount`, then proven on the chain) with the price in the coin recorded with the invoice:
 - the full price or more arrived: TokenBlox's cost is $0, settled money is the full price, no fee line is booked;
-- less arrived: the difference, valued at the price's own rate and rounded up, is booked openly as `expense:provider_fees` with the settlement, and the owner is alerted (`nowpayments_fee_shortfall`); the buyer, who paid the full total, keeps the Tokens;
+- less arrived: **strict hold** (owner decision, October 2026: customers pay every fee; no automatic tolerance). Nothing is credited; the payment is held (`order.nowpayments.shortfallHold`), the owner is alerted (`nowpayments_shortfall_hold`) and the buyer is told only that the payment is being reviewed. The order does not expire while held. The owner decides in Admin → Finance → NOWPayments → *Held*: **Credit** (the order's Tokens are added; the difference, valued at the price's own rate and rounded up, is booked openly as `expense:provider_fees` with the settlement) or **Refuse** (no Tokens; everything that arrived is owed back to the payer; the order fails). Because TokenBlox's fee-free reference is NOWPayments' estimate taken when the order page opens, a price move of BTC or SOL before NOWPayments locks its rate can look like a shortfall: those are held too and decided by the owner;
 - figures missing or inconsistent: the owner enters the shortfall by hand before the payment settles.
 A payment that covers the price but not the fees is underpaid: no Tokens, the money is owed back. Fees the buyer's own wallet or exchange takes when sending are the buyer's too.
 The site's "Payment fee" setting (surcharge or absorb) never applies to NOWPayments (`customerPaysFees`), so the buyer is never charged twice and TokenBlox never sets money aside for a fee it does not pay.
@@ -143,6 +143,7 @@ The payout wallets are also read by the reserve check (`lib/holdings.js`, with `
 
 | Tool | When |
 |---|---|
+| Held: credit / refuse | Less than the price arrived (strict hold): credit the order (the difference becomes a provider fee) or refuse it (what arrived is owed back). Owner only, a reason, once per hold |
 | Record shortfall | Whether the full price arrived was unclear: enter how much of the price did not arrive ($0 when it all arrived) |
 | It reached the wallet: settle | The blockchain check is not set up, or a payout was set aside after you checked it |
 | Check again | A set-aside payout should be checked again |

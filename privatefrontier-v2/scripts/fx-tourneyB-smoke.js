@@ -171,7 +171,7 @@ const PLAYS = /You play in this tournament/;
     const waiting = T.waitingNodes(t).map((x) => x.winnerEntrantId);
     const before = JSON.stringify({ e: t.entrants, p: t.playerIds, tm: t.teamIds, s: t.bracketStages });
     const r = T.registerEntrant(db, t, U(db, 'usr_alt'));
-    check('T4 late join next to a same-connection waiting player is refused and changes nothing', waiting.join() === 'usr_main' && r.error && /same internet connection/.test(r.error) && before === JSON.stringify({ e: t.entrants, p: t.playerIds, tm: t.teamIds, s: t.bracketStages }) && db.auditLog.some((a) => a.action === 'tournament_late_join_blocked_same_network'), JSON.stringify(r) + ' waiting=' + waiting);
+    check('T4 late join next to a same-connection waiting player is refused and changes nothing', waiting.join() === 'usr_main' && r.error && /can't be paired with any of the players waiting/.test(r.error) && !/internet|connection|network/i.test(r.error) && before === JSON.stringify({ e: t.entrants, p: t.playerIds, tm: t.teamIds, s: t.bracketStages }) && db.auditLog.some((a) => a.action === 'tournament_late_join_blocked_same_network'), JSON.stringify(r) + ' waiting=' + waiting);
     const r2 = T.registerEntrant(db, t, U(db, 'usr_st'));
     check('T4 late join by a player on another connection still works', r2.lateJoin === true && Boolean(r2.match), JSON.stringify(r2.error || Object.keys(r2)));
   });

@@ -308,7 +308,7 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
   // Independent approver: waiting for approval → approved but pending → completed; or rejected.
   db.settings.finance.secondApproverIds = [mod.id];
   const a3 = adj.create(db, owner, form()).adjustment;
-  ok(notesOf().slice(-1)[0] === 'Credit waiting for approval', 'player told it waits for approval');
+  ok(notesOf().slice(-1)[0] === 'Credit pending' && !/approv/i.test(JSON.stringify((db.notifications || []).slice(-1))), 'player told it is pending (the internal approval step is not named)');
   const pact3 = db.finance.pendingActions.find((x) => x.grantId === a3.refs.grantId);
   fa.runDueActions(db, Date.now() + 25 * 3600000);
   ok(a3.status === 'waiting' && finance.poolBalances(db, p.id).funded === 1000, 'without approval nothing runs, even after the wait');
@@ -339,7 +339,7 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
   promo.credit(db, { userId: p.id, amountCents: 5000, type: 'giveaway_prize', idemKey: 'big' });
   ok(cash.cashBalances(db, p.id).available === 0 && cash.cashBalances(db, p.id).hold === 0, 'Bonus Tokens are not Real Money');
   ok(/You have \$0\.00 available/.test(cash.withdrawalProblem(db, p, 2000, { testOverride: true }) || ''), 'a withdrawal is refused even with spending on ($0.00 withdrawable)');
-  ok(/You need .*Promotional Tokens can’t be used/.test(cash.stakeProblem(db, p, 100, { testOverride: true })), 'a cash-match stake cannot use Bonus Tokens (refused for the balance)');
+  ok(/You need .*promotional Tokens can’t be used/.test(cash.stakeProblem(db, p, 100, { testOverride: true })), 'a cash-match stake cannot use Bonus Tokens (refused for the balance)');
   ok(Object.values(finance.poolBalances(db, p.id)).every((v) => v === 0) && finance.spendable(db, p.id) === 0, 'never counted as Tokens or backed Tokens');
   ok(!journal.journal(db).some((e) => JSON.stringify(e).includes(p.id)), 'nothing in the money journal for this player');
   ok(/can't be used/.test(sell(db, p, 'service:unlink:roblox', 100, { category: 'services' }).error || ''), 'paid services outside the allowed categories are refused');

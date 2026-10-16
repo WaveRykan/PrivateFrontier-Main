@@ -1973,11 +1973,11 @@ async function handler(req, res) {
       if (!existing && !ownerLink) {
         const regBlock = countries.blockMessage(db, req, null, 'registration');
         if (regBlock) return refuse(regBlock + ' New accounts cannot be created from here.', 'signup_country_blocked', 'info');
-        if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
+        if (!oldEnough) return refuse('This Discord account can\'t join TokenBlox yet. Try again later, or contact staff in Discord.', 'signup_young_discord', 'info');
         const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
         // Internal addresses (Railway's proxies) are shared by everyone, so they are never counted.
         const recent = perIp && !security.isPrivateAddress(requestIp) ? db.users.filter((u) => u.signupIp && u.signupIp === requestIp && Date.now() - Date.parse(u.createdAt || 0) < 86400000).length : 0;
-        if (perIp && recent >= perIp) return refuse('Too many new TokenBlox accounts were made from this connection today. Try again tomorrow or ask staff in Discord.', 'signup_network_limit', 'high');
+        if (perIp && recent >= perIp) return refuse('A new TokenBlox account can\'t be created right now. Try again tomorrow, or contact staff in Discord.', 'signup_network_limit', 'high');
       }
 
       const linked = ensureDiscordUser(db, identity, member, requestIp, { grantStarter: oldEnough });
@@ -3226,7 +3226,7 @@ async function frontDoor(req, res) {
     }
   }
   const ip = security.clientIp(req) || 'unknown';
-  if (security.isBlocked(ip)) return plain(res, 429, 'Too many blocked requests came from your network. Try again in a few minutes.', { 'Retry-After': '900' });
+  if (security.isBlocked(ip)) return plain(res, 429, 'Access is temporarily limited. Try again in a few minutes.', { 'Retry-After': '900' });
 
   const filtered = security.filterRequest(req, req.url);
   if (filtered) {

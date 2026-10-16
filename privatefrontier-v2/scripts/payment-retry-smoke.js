@@ -319,7 +319,7 @@ async function withInvoice(db, api, r) {
     const before11 = api.invoices.size;
     const b11 = await post('pkg_10', 'USDT');
     const p11 = await request('GET', b11.location);
-    ok(/Wait \d+ seconds/.test(msgOf(p11)) && /Nothing was charged/.test(msgOf(p11)), 'the eleventh within minutes waits a few seconds: ' + msgOf(p11));
+    ok(/[Ww]ait \d+ seconds/.test(msgOf(p11)) && !/many payment pages/.test(msgOf(p11)) && /Nothing was charged/.test(msgOf(p11)), 'the eleventh within minutes waits a few seconds: ' + msgOf(p11));
     eq(api.invoices.size, before11, 'no invoice was requested from NOWPayments');
     eq(orderOf(idOf(b11)).checkoutStartedAt, undefined, 'and the order is not marked as opened');
     // B4. An order that never reached a payment page is cancelled right away; the retry is free.

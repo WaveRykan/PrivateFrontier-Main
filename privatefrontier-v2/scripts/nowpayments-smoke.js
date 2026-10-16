@@ -471,7 +471,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       const pop = String(require('../lib/v9html').tokenPopup(db, U(db, ALPHA)));
       const o = await order(db, api, id);
       const page = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o));
-      ok(/plus every fee/.test(page) && page.includes(q.price.replace(/0+$/, '').replace(/\.$/, '')) && /service fee \(1\.5% for these payments\) and the network fees/.test(page) && /You get<\/dt><dd>10 Tokens/.test(page), coinName + ': before paying, the order page shows the price in the coin, that NOWPayments\' fee and the network fees come on top, and exactly 10 Tokens');
+      ok(/plus every fee/.test(page) && page.includes(q.price.replace(/0+$/, '').replace(/\.$/, '')) && /service fee and the network fees\. NOWPayments shows the exact amount on its payment page before you send/.test(page) && !/1\.5%/.test(page) && /You get<\/dt><dd>10 Tokens/.test(page), coinName + ': before paying, the order page shows the price in the coin, that NOWPayments\' fee and the network fees come on top, and exactly 10 Tokens');
       ok(/every fee/.test(pop) || !/pay-crypto-note/.test(pop), 'the Buy pop-up says the buyer pays every fee (when crypto is offered)');
       eq(o.totalCents, 1000, coinName + ': the order is $10, with no surcharge from TokenBlox');
       // Paid the price but not the fees: nothing is credited.
@@ -499,15 +499,38 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       ok(sold.every((e) => !(e.lines || []).some((l) => /fee/.test(l.account))), coinName + ': no fee line anywhere in this sale\'s entries');
       const view = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o2));
       ok(view.includes(String(rec.pay_amount)) && /price plus fees/.test(view) && /: NOWPayments&#39;? ?service fee|NOWPayments' service fee and the network fees/.test(view), coinName + ': after paying, the order page shows the total sent and the fees in it');
-      // NOWPayments forwards less than the price: TokenBlox's cost, booked openly, owner told.
+      // NOWPayments forwards less than the price. Strict hold (owner decision): nothing is credited
+      // until the owner decides; the buyer only sees that the payment is being reviewed.
+      const tokensNow = () => finance.poolBalances(db, ALPHA.id).funded + finance.poolBalances(db, ALPHA.id).funded_pending;
       const o3 = await order(db, api, id);
       const shortRec = api.pay(o3, { shortfall: SHORT[id] });
       ipn(db, shortRec);
       toWallet(shortRec);
       await sync(9);
-      eq([o3.status, o3.nowpayments.fee.shortfallCents], ['cleared', 10], coinName + ': the buyer paid in full, so the Tokens are theirs; 10¢ of the price did not arrive');
-      ok((db.finance.riskFlags || []).some((x) => x.type === 'nowpayments_fee_shortfall' && x.detail.includes(o3.id)), coinName + ': the owner is told');
+      eq([o3.status, tokensNow(), o3.nowpayments.shortfallHold?.status, o3.nowpayments.shortfallHold?.fee?.shortfallCents], ['created', 1000, 'open', 10], coinName + ': 10¢ of the price did not arrive: held, no Tokens added (only the earlier order\'s 10)');
+      ok((db.finance.riskFlags || []).some((x) => x.type === 'nowpayments_shortfall_hold' && x.detail.includes(o3.id)), coinName + ': the owner is told');
+      ok((db.notifications || []).some((x) => x.userId === ALPHA.id && /being reviewed\. Contact Support if you need assistance/.test(x.body || x.text || x.message || JSON.stringify(x))), coinName + ': the buyer is told only that the payment is being reviewed');
+      await sync(10); await sync(11);
+      eq([o3.status, tokensNow()], ['created', 1000], coinName + ': more runs never credit it, nor end the order');
+      await np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:') ? globalThis.fetch(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + 2 * DAY });
+      eq(o3.status, 'created', coinName + ': a held order does not expire after a day');
+      ok(/Only the owner/.test(np.decideHeld(db, U(db, ALPHA), o3.id, 'credit', 'I want my Tokens now').error || ''), coinName + ': only the owner decides');
+      ok(/10 characters/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'ok').error || ''), coinName + ': with a reason');
+      ok(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'NOWPayments confirmed the network fee rose').ok, coinName + ': the owner credits it');
+      ok(/No payment of this order/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'refuse', 'changed my mind about it').error || ''), coinName + ': once');
+      await sync(12);
+      eq([o3.status, tokensNow(), o3.nowpayments.fee.shortfallCents], ['cleared', 2000, 10], coinName + ': then exactly 10 Tokens, and the 10¢ is TokenBlox\'s cost');
       eq([journal.balance(db, 'provider:nowpayments:settled'), journal.balance(db, 'expense:provider_fees')], [1990, 10], coinName + ': settled money is what really arrived ($9.90); the 10¢ is a visible provider fee, never hidden');
+      ok(db.auditLog.some((x) => x.action === 'finance_nowpayments_held_credited' && x.targetId === o3.id), coinName + ': audited');
+      // Or the owner refuses it: no Tokens, what arrived is owed back, the order ends.
+      const o4 = await order(db, api, id);
+      const shortRec4 = api.pay(o4, { shortfall: SHORT[id] });
+      ipn(db, shortRec4); toWallet(shortRec4);
+      await sync(13);
+      ok(np.decideHeld(db, U(db, OWNER), o4.id, 'refuse', 'Not covered by the buyer: returning it').ok, coinName + ': the owner refuses one');
+      eq([o4.status, tokensNow(), np.owedOf(o4).map((x) => [x.kind, x.status, np.units(x.amount) === np.units(String(shortRec4.actually_paid))])], ['failed', 2000, [['shortfall', 'open', true]]], coinName + ': refused: no Tokens, the full amount paid is owed back, the order failed');
+      const page4 = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o4));
+      ok(!/shortfall|forwarded|NOWPayments forwarded|provider fee/i.test(page4), coinName + ': the buyer\'s page never mentions the internal shortfall');
       eq(journal.verify(db), [], coinName + ': the books balance');
       eq(economy.backingIssues(db), [], coinName + ': every Token is backed');
     } finally {

@@ -198,7 +198,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   const fee = economy.purchaseFee(db, user, providerName, base);
   const surcharge = kind === 'capital' ? 0 : fee.surchargeCents;
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
-  if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
+  if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Buying Tokens is temporarily unavailable. Nothing was charged.' }; }
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
   // Trying the same purchase again (same thing, method, coin, price, fee, tax and terms) goes
   // back to the order already waiting for it while its payment page can still be paid, so a
@@ -407,7 +407,7 @@ function creditOrder(db, order, userId, pool) {
   if (order.bonusTokens > 0) giveBonus(db, order, userId);
   order.creditedUserId = userId;
   order.creditTransactionId = tx.id;
-  notify(db, userId, 'wallet', 'Tokens added', money(order.tokens) + (pool === 'funded' ? ' were added and are ready to use.' : ' were added. They become usable as soon as the payment settles.'), '/wallet');
+  notify(db, userId, 'wallet', 'Tokens added', money(order.tokens) + (pool === 'funded' ? ' were added and are ready to use.' : ' were added as Pending: they are backed, but not usable until the payment is final.'), '/wallet');
   return tx;
 }
 function giveBonus(db, order, userId) {
@@ -623,11 +623,14 @@ function clearDue(db, nowMs = Date.now()) {
 // kind: 'dispute' or 'refund' (lifted on its own once nothing is owed for the order, see
 // liftSettledHolds), 'chargeback' or 'review' (a payment the owner must check): only the
 // owner lifts those (owner decision, October 2026: a chargeback is a fraud signal).
-function hold(db, userId, reason, orderId = null, kind = null) {
+// `reason` is the staff record (Admin → Finance); `customerText`, when given, is what the player is
+// told instead (a check that must not reveal how it was found).
+function hold(db, userId, reason, orderId = null, kind = null, customerText = null) {
   if (!userId) return null;
   const h = { id: id('hold'), userId, reason, orderId, kind, createdAt: now(), releasedAt: null };
+  if (customerText) h.customerText = customerText;
   fin(db).holds.push(h);
-  notify(db, userId, 'security', 'Payment hold', 'Some payment features on your account are on hold: ' + reason + '. Support can explain.', '/support');
+  notify(db, userId, 'security', 'Payment hold', 'Some payment features on your account are on hold: ' + (customerText || reason) + '. Support can explain.', '/support');
   return h;
 }
 // Holds written before holds had a kind are recognised by their reason.

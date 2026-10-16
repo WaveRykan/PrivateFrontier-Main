@@ -225,7 +225,7 @@ async function sharedPublicAddress() {
     db.sessions.push({ id: 'ses_expired_smoke', tokenHash: hash('expired-smoke-session-token'), userId: seededIds.vortex.id, ip: null, userAgent: 'smoke', lastSeenAt: new Date(now - 9 * 86400000).toISOString(), createdAt: new Date(now - 10 * 86400000).toISOString(), expiresAt: new Date(now - 86400000).toISOString() });
   });
   const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
-  const blockedText = /Too many blocked requests came from your network/;
+  const blockedText = /Access is temporarily limited/;
   try {
     // 30 signed-in players, one match room each, one minute of polling (720 requests, more than
     // one address budget of 600) from one public address: every poll works.

@@ -332,8 +332,8 @@ function tellRecipient(db, record, step, extra = '') {
   const href = adj ? '/wallet/adjustments/' + adj[1] : '/wallet';
   const what = grantValue(record);
   const texts = {
-    waiting: ['Credit pending', what + ' will be added after a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
-    waiting_approval: ['Credit waiting for approval', what + ' needs an independent approval and a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
+    waiting: ['Credit pending', what + ' is pending and will be added from ' + record.executeAfter + ' at the earliest. It has not been added yet; you will be told when it is.'],
+    waiting_approval: ['Credit pending', what + ' is pending and will be added from ' + record.executeAfter + ' at the earliest. It has not been added yet; you will be told when it is.'],
     approved: ['Credit approved', what + ' was approved and will be added from ' + record.executeAfter + '. It has not been added yet.'],
     cancelled: ['Credit cancelled', 'The pending credit of ' + what + ' was cancelled and will not be added.' + extra],
     failed: ['Credit not completed', 'The pending credit of ' + what + ' could not be completed, so nothing was added.' + extra]

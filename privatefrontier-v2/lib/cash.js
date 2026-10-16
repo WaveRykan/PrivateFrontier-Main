@@ -100,8 +100,9 @@ function open(db, { testOverride = false } = {}) {
   const s = fa.settings(db);
   if (!fa.realMoneyActive(db)) return { error: 'Real money is not available.' };
   if (s.emergencyPause) return { error: 'Real-money activity is paused.' };
-  if (!reserves(db).healthy) return { error: 'Real-money activity is paused while TokenBlox checks its reserves.' };
-  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  // Players see one plain message; `reason` (reserves / integrity) is for Admin and tests only.
+  if (!reserves(db).healthy) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'reserves' };
+  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'integrity' };
   return { ok: true };
 }
 // Exits (withdrawal requests, payouts). Normal mode: exactly open(). During the wind-down
@@ -113,7 +114,7 @@ function exitOpen(db, { testOverride = false } = {}) {
   if (!fa.windDownOn(db)) return open(db, { testOverride });
   if (testOverride && process.env.NODE_ENV !== 'production') return { ok: true };
   if (fa.settings(db).emergencyPause) return { error: 'Real-money activity is paused.' };
-  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'integrity' };
   if (!require('./sandbox').on() && fa.launchChecklist(db).some((c) => ['payouts', 'storage', 'mfa'].includes(c.key) && !c.ok)) return { error: 'Real money is not available.' };
   return { ok: true };
 }
@@ -152,11 +153,11 @@ function payoutBlocker(db, w) {
 function stakeProblem(db, user, cents, { req = null, testOverride = false, countryChecked = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
   // A complete, fresh reading of real balances below the requirement pauses new stakes (lib/holdings.js).
-  if (!testOverride && require('./economy').position(db).verified.state === 'short') return 'Cash-prize matches are paused while TokenBlox checks its balances.';
+  if (!testOverride && require('./economy').position(db).verified.state === 'short') return 'Cash-prize matches are temporarily unavailable. Your balance is safe; try again later.';
   if (!Number.isSafeInteger(cents) || cents < CASH_MIN_STAKE || cents > CASH_MAX_STAKE) return 'Cash entries are ' + usd(CASH_MIN_STAKE) + ' to ' + usd(CASH_MAX_STAKE) + '.';
   if (!testOverride) { const b = blockers(db, user, 'cash_match', req, { countryChecked }); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
   const have = cashBalances(db, user.id).available + tokenStakeCents(db, user.id);
-  if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.';
+  if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or available Tokens. Pending, legacy and promotional Tokens can’t be used in cash-prize matches.';
   return '';
 }
 
@@ -218,7 +219,7 @@ function settleCash(db, match, winners, nowMs = Date.now()) {
   match.cashPayouts = winners.map((uid, i) => ({ userId: uid, amountCents: parts[i] }));
   match.cashFeeCents = fee;
   if (flagged) flagRisk(db, winners[0], 'cash_match_review', 'Cash match ' + match.id + ' looks unusual: ' + riskScore(db, match).reasons.join(', '));
-  for (const [i, uid] of winners.entries()) notify(db, uid, 'match_result', 'Cash prize', usd(parts[i]) + ' Real Money' + (holdMs > 0 ? ' (on hold until ' + new Date(nowMs + holdMs).toISOString().slice(0, 10) + ')' : '') + '.', '/wallet');
+  for (const [i, uid] of winners.entries()) notify(db, uid, 'match_result', 'Cash prize', usd(parts[i]) + ' Real Money' + (holdMs > 0 ? ' (on hold until ' + new Date(nowMs + holdMs).toISOString().slice(0, 10) + '; it may take longer if it needs a review)' : '') + '.', '/wallet');
   return { ok: true, fee, prize };
 }
 
@@ -948,7 +949,7 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
       const found = all.filter((f) => !known.has(String(f.txHash).toLowerCase()));
       if (!found.length) continue;
       w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
-      require('./payments').hold(db, w.userId, 'USDT reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review');
+      require('./payments').hold(db, w.userId, 'USDT reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review', 'a payment on your account needs a check');
       manualAudit(db, null, 'late_transfer_after_refund', w, { found });
       require('./economy').alertOwners(db, 'finance_manual_payout_late_transfer', 'USDT went out after a "not sent" refund', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was refunded, but USDT then reached the player: ' + found.map((f) => f.txHash).join(', ') + '. The player may have been paid twice. Their account is on a payment hold (no withdrawals) until you review it.');
       n++;
