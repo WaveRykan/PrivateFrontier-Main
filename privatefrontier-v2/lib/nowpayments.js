@@ -1,0 +1,767 @@
+// NOWPayments (nowpayments.io) crypto payments: BTC and USDT on Ethereum (ERC-20). The only
+// cryptocurrency payment provider (owner decision, October 2026: it replaced Plisio).
+//
+// Built from NOWPayments' published API documentation (the "NOWPayments API" Postman collection,
+// read October 2026): "Create invoice" (POST /v1/invoice), "Get payment status"
+// (GET /v1/payment/:payment_id), "Get the minimum payment amount" (GET /v1/min-amount), the
+// Instant Payment Notifications section (x-nowpayments-sig) and "Repeated Deposits and
+// Wrong-Asset Deposits". Every API call sends the API key in the x-api-key header, only ever from
+// the server. TokenBlox never calls payouts, conversions, custody or the JWT login (no dashboard
+// password is stored anywhere).
+//
+// Switched off until the owner sets, in the server environment (never in code or GitHub):
+//   NOWPAYMENTS_API_KEY        the API key (NOWPayments → Settings → Payments → API keys)
+//   NOWPAYMENTS_IPN_SECRET     the IPN secret key (Settings → Payments → Instant payment notifications)
+//   NOWPAYMENTS_PUBLIC         "1" makes NOWPayments a live payment provider for players. Players
+//                              still buy only while Token sales are switched on in Admin → Finance
+//                              and their country allows it. Leave it off until NOWPayments has
+//                              confirmed in writing that it approves TokenBlox's business.
+//   NOWPAYMENTS_OWNER_TEST     "1" keeps the owner-only live test: the owner (alone) can pay while
+//                              Token sales are closed (ownerBypass). Optional.
+//   NOWPAYMENTS_BTC_ADDRESS    the Bitcoin payout wallet set in NOWPayments (public address)
+//   NOWPAYMENTS_USDT_ADDRESS   the USDT ERC-20 payout wallet set in NOWPayments (public address)
+//   PUBLIC_URL                 https://tokenblox.site (already used elsewhere)
+// Optional: NOWPAYMENTS_IPN_IPS (comma list; when set, notifications from other addresses are
+// refused; NOWPayments sends its list on request). NOWPAYMENTS_API_BASE is for tests only and is
+// ignored in production.
+//
+// Custody is off in NOWPayments: each payment is forwarded to the payout wallet of its coin. So
+// nothing is ever held at NOWPayments, and there is no NOWPayments balance to read.
+//
+// How a payment is trusted. The notification (IPN) is signed (HMAC-SHA512 with the IPN secret
+// over the key-sorted JSON body, header x-nowpayments-sig), but it is still only a hint: it is
+// checked and recorded, never credited from. The payout job (sync, never a POST handler) asks
+// NOWPayments' API for the payment and credits the order once, and only when all of these hold:
+//   - the payment names this order (order_id) and the invoice TokenBlox created for it,
+//   - the price is the order's exact total in USD and the coin is the one the buyer chose,
+//   - its status is finished (the money reached TokenBlox's payout wallet),
+//   - the amount actually paid is at least the amount asked (compared exactly, in coin units),
+//   - it is not a repeated deposit (parent_payment_id is empty).
+// NOWPayments' own underpayment tolerance is never trusted (the amount check above refuses it).
+// Tokens are credited through payments.applyVerified (event id nowpayments:<payment id>:paid), so
+// a repeated notification, a replay or a second job run can never credit twice. Coming back to the
+// website proves nothing and credits nothing.
+//
+// Settlement. A credited payment counts as settled business money (provider:nowpayments:settled)
+// once its payout transaction (payout_hash) is checked on the blockchain: it pays at least what
+// NOWPayments reported forwarding (outcome_amount) to TokenBlox's payout wallet of that coin, with
+// enough confirmations (USDT: ETH_RPC_URL [and ETH_RPC_URL_2], 12+; Bitcoin: BTC_API_URL and
+// BTC_API_URL_2, 3+). When those checks are not set up, the owner confirms the payment arrived in
+// the wallet by hand (Admin → Finance → NOWPayments). Tokens become usable as usual: at once when
+// business funds cover them, otherwise after settlement plus the clearing window.
+const crypto = require('crypto');
+
+const COINS = [
+  { id: 'BTC', code: 'btc', label: 'Bitcoin (BTC)', symbol: '₿', network: 'Bitcoin network', decimals: 8 },
+  { id: 'USDT', code: 'usdterc20', label: 'Tether (USDT)', symbol: '₮', network: 'Ethereum network (ERC-20)', decimals: 6 }
+];
+const WAITING = ['waiting', 'confirming', 'confirmed', 'sending'];
+const FAILED = ['failed', 'expired'];
+const STATUSES = [...WAITING, 'partially_paid', 'finished', 'refunded', ...FAILED];
+const POLL_MS = 2 * 60000;
+// A retry of the same purchase reuses the invoice for an hour; after that a new order is made.
+const REUSE_MS = 60 * 60000;
+// An order whose invoice is a day old with no payment still under way ends as failed. A payment
+// for it that NOWPayments confirms later is still checked and credited once (it was fixed-rate).
+const FAIL_AFTER_MS = 24 * 3600000;
+// NOWPayments ends an unpaid payment after 7 days; a payment still unfinished after that is the
+// owner's to check.
+const STALE_MS = 7 * 86400000;
+const MIN_TTL_MS = 30 * 60000;
+
+const on = (v) => /^(1|true|yes)$/i.test(String(v || '').trim());
+function config() {
+  const env = process.env;
+  const prod = env.NODE_ENV === 'production';
+  return {
+    apiKey: String(env.NOWPAYMENTS_API_KEY || '').trim(),
+    ipnSecret: String(env.NOWPAYMENTS_IPN_SECRET || '').trim(),
+    // Production only ever talks to NOWPayments' own https host.
+    apiBase: (prod ? '' : String(env.NOWPAYMENTS_API_BASE || '')).trim().replace(/\/+$/, '') || 'https://api.nowpayments.io/v1',
+    ownerTest: on(env.NOWPAYMENTS_OWNER_TEST),
+    public: on(env.NOWPAYMENTS_PUBLIC),
+    publicUrl: String(env.PUBLIC_URL || env.PRIVATEFRONTIER_URL || '').replace(/\/+$/, ''),
+    ipnIps: String(env.NOWPAYMENTS_IPN_IPS || '').split(',').map((s) => s.trim()).filter(Boolean)
+  };
+}
+// Credentials and an address NOWPayments can call back. Production needs https.
+function configured() {
+  const c = config();
+  const urlOk = process.env.NODE_ENV === 'production' ? /^https:\/\//.test(c.publicUrl) : /^https?:\/\//.test(c.publicUrl);
+  return c.apiKey.length >= 16 && c.ipnSecret.length >= 16 && urlOk;
+}
+// On for players (NOWPAYMENTS_PUBLIC) or for the owner's live test (NOWPAYMENTS_OWNER_TEST).
+function enabled() { const c = config(); return configured() && (c.public || c.ownerTest); }
+// A live provider for the launch checklists (Token sales, real money): only in public mode.
+function live() { return configured() && config().public; }
+const paused = (db) => { try { return Boolean(require('./financeAdmin').settings(db).emergencyPause); } catch { return true; } };
+// Who may pay with NOWPayments. Tokens: every player in public mode (Token sales, countries and the
+// payment hold are checked as for any provider), else the owner alone in the live test. A
+// business deposit (kind 'capital'): the owner alone. Never while money is paused.
+function allowedFor(db, user, kind = 'tokens') {
+  if (!user || !enabled() || paused(db)) return false;
+  const owner = require('./roles').isOwner(user);
+  if (kind === 'capital') return owner;
+  return config().public || owner;
+}
+// The owner's live test may buy Tokens while Token sales are closed to players.
+function ownerBypass(db, user) {
+  return Boolean(user) && configured() && config().ownerTest && !paused(db) && !require('./financeAdmin').windDownOn(db) && require('./roles').isOwner(user);
+}
+function coin(id) { return COINS.find((c) => c.id === String(id || '').toUpperCase()) || null; }
+const coinByCode = (code) => COINS.find((c) => c.code === String(code || '').toLowerCase()) || null;
+
+// TokenBlox's payout wallet of a coin (public address, from the environment), or '' when unset or invalid.
+function walletAddress(id) {
+  if (id === 'BTC') { const a = String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim(); return a && !require('./btc').addressProblem(a) ? require('./btc').normalize(a) : ''; }
+  if (id === 'USDT') { const a = String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim(); return a && !require('./eth').addressProblem(a) ? a.toLowerCase() : ''; }
+  return '';
+}
+function walletProblem() {
+  const out = [];
+  if (String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim() && !walletAddress('BTC')) out.push('NOWPAYMENTS_BTC_ADDRESS is not a valid Bitcoin mainnet address.');
+  if (String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim() && !walletAddress('USDT')) out.push('NOWPAYMENTS_USDT_ADDRESS is not a valid Ethereum address.');
+  if (!String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim()) out.push('NOWPAYMENTS_BTC_ADDRESS is not set.');
+  if (!String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim()) out.push('NOWPAYMENTS_USDT_ADDRESS is not set.');
+  return out.join(' ');
+}
+
+// ---------------- amounts (exact, no floating point) ----------------
+const usdText = (cents) => (Number(cents) / 100).toFixed(2);
+// A JSON number as the decimal text it was written as. JSON.parse with a reviver keeps the source
+// text where Node supports it (22+); otherwise the number's own text, with an exponent expanded.
+function decimalText(v) {
+  if (v === null || v === undefined) return null;
+  let s = String(v).trim();
+  const m = /^(\d+)(?:\.(\d+))?e([+-]?\d+)$/i.exec(s);
+  if (m) {
+    const digits = m[1] + (m[2] || ''), exp = Number(m[3]) - (m[2] || '').length;
+    if (!Number.isInteger(exp) || Math.abs(exp) > 40) return null;
+    s = exp >= 0 ? digits + '0'.repeat(exp) : (digits.length > -exp ? digits.slice(0, exp) + '.' + digits.slice(exp) : '0.' + '0'.repeat(-exp - digits.length) + digits);
+  }
+  return /^\d+(\.\d+)?$/.test(s) ? s : null;
+}
+function units(v) {
+  const s = decimalText(v);
+  if (s === null) return null;
+  const [i, f = ''] = s.split('.');
+  return BigInt(i + (f + '0'.repeat(18)).slice(0, 18));
+}
+function unitsText(u) {
+  const s = u.toString().padStart(19, '0'), f = s.slice(-18).replace(/0+$/, '');
+  return s.slice(0, -18) + (f ? '.' + f : '');
+}
+const toCents = (v) => { const s = decimalText(v); if (s === null) return NaN; const [i, f = ''] = s.split('.'); if (f.replace(/0+$/, '').length > 2) return NaN; return Number(i) * 100 + Number((f + '00').slice(0, 2)); };
+// JSON with every number kept as its exact text (for amounts); signatures use JSON.parse as is.
+function parseExact(raw) {
+  return JSON.parse(raw, function reviver(k, v, ctx) { if (typeof v !== 'number') return v; const src = ctx && typeof ctx.source === 'string' ? ctx.source : String(v); return decimalText(src) ?? src; });
+}
+
+// ---------------- the API ----------------
+async function call(method, pathname, { query = null, body = null, fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  const c = config();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(c.apiBase + pathname + (query ? '?' + new URLSearchParams(query).toString() : ''), { method, signal: ctrl.signal, headers: { 'x-api-key': c.apiKey, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const text = await res.text();
+    let json = null; try { json = parseExact(text); } catch {}
+    return { status: res.status, json };
+  } finally { clearTimeout(timer); }
+}
+// NOWPayments' error text, never including the key.
+const apiError = (r) => { const key = config().apiKey; let t = String(r?.json?.message || r?.json?.code || ('HTTP ' + r?.status)); if (key) t = t.split(key).join('…'); return t.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200); };
+
+function ipnUrl() { return config().publicUrl + '/api/payments/webhook/nowpayments'; }
+// The invoice for an order: the order's exact USD total, payable only in the chosen coin at a
+// fixed rate (the coin amount is locked, so a price move never makes the buyer underpay), with
+// NOWPayments' fee paid by TokenBlox (the buyer pays exactly the listed price), numbered with the
+// order id and calling back to TokenBlox. Every return address leads to the order page, which only
+// shows what the server knows.
+function invoiceParams(order) {
+  const c = config(), k = coin(order.cryptoCoin);
+  const page = c.publicUrl + '/wallet/orders/' + order.id;
+  return {
+    price_amount: Number(usdText(order.totalCents || order.priceCents)),
+    price_currency: 'usd',
+    pay_currency: k.code,
+    order_id: order.id,
+    order_description: order.kind === 'capital' ? 'TokenBlox business deposit ' + order.id : 'TokenBlox ' + (Number(order.tokens) / 100) + ' Tokens, order ' + order.id,
+    ipn_callback_url: ipnUrl(),
+    success_url: page,
+    cancel_url: page,
+    partially_paid_url: page,
+    is_fixed_rate: true,
+    is_fee_paid_by_user: false
+  };
+}
+// Creates the invoice. Returns { record, invoiceUrl } or { error }.
+async function createInvoice(order, user, opts = {}) {
+  if (!enabled()) return { error: 'NOWPayments is not switched on.' };
+  const k = coin(order.cryptoCoin);
+  if (!k) return { error: 'The order has no coin.' };
+  let r;
+  try { r = await call('POST', '/invoice', { body: invoiceParams(order), ...opts }); } catch (e) { return { error: 'NOWPayments did not answer (' + (e.name === 'AbortError' ? 'timeout' : String(e.message || e).slice(0, 80)) + ').' }; }
+  const d = r.json || {};
+  const invoiceId = String(d.id ?? ''), invoiceUrl = String(d.invoice_url || '');
+  if (r.status < 200 || r.status > 299 || !/^\d{1,20}$/.test(invoiceId) || !/^https:\/\/([a-z0-9-]+\.)*nowpayments\.io\//.test(invoiceUrl)) return { error: 'NOWPayments refused the invoice (' + r.status + '): ' + apiError(r) };
+  // The answer must be for this order, price and coin.
+  if (d.order_id !== undefined && d.order_id !== null && String(d.order_id) !== order.id) return { error: 'NOWPayments answered for another order.' };
+  if (d.pay_currency && String(d.pay_currency).toLowerCase() !== k.code) return { error: 'NOWPayments answered with another coin.' };
+  const nowMs = opts.nowMs || Date.now();
+  const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
+  return { record, invoiceUrl };
+}
+// The order's payment page while a retry may still go back to it; null when there is none. Once
+// money is on its way for the order (a payment beyond "waiting", or one under review), the page is
+// not offered again: a new purchase gets a new order.
+const REOPENABLE = ['waiting', 'expired', 'failed'];
+function openInvoice(order, nowMs = Date.now()) {
+  const n = order.nowpayments;
+  if (!n?.invoiceUrl || order.status !== 'created' || n.creditedPaymentId) return null;
+  if (paymentsOf(order).some((p) => p.review || (p.status && !REOPENABLE.includes(p.status)))) return null;
+  return Date.parse(n.reuseUntil || 0) > nowMs ? n.invoiceUrl : null;
+}
+async function getPayment(paymentId, opts) {
+  const r = await call('GET', '/payment/' + encodeURIComponent(paymentId), opts);
+  return r.status === 200 && r.json && typeof r.json === 'object' && !Array.isArray(r.json) ? r.json : null;
+}
+
+// NOWPayments' minimum for a coin, in USD cents (fixed rate, fee paid by TokenBlox), kept in
+// memory for 30 minutes. Read on a GET or by the payout job, never in a POST.
+const minCache = new Map();
+async function refreshMinimum(id, opts = {}) {
+  const k = coin(id); if (!k) return null;
+  const r = await call('GET', '/min-amount', { query: { currency_from: k.code, currency_to: k.code, fiat_equivalent: 'usd', is_fixed_rate: 'true', is_fee_paid_by_user: 'false' }, ...opts });
+  const fiat = units(r.json?.fiat_equivalent);
+  if (r.status !== 200 || fiat === null) return null;
+  // Rounded up to the cent.
+  const cents = Number((fiat * 100n + 10n ** 18n - 1n) / 10n ** 18n);
+  minCache.set(k.id, { cents, at: opts.nowMs || Date.now() });
+  return cents;
+}
+function knownMinimum(id, nowMs = Date.now()) { const m = minCache.get(String(id || '').toUpperCase()); return m && nowMs - m.at < MIN_TTL_MS ? m.cents : null; }
+function setMinimumForTests(id, cents, at = Date.now()) { if (process.env.NODE_ENV === 'production') return; if (cents === null) minCache.delete(id); else minCache.set(id, { cents, at }); }
+function belowMinimum(order, cents) { return cents !== null && Number(order.totalCents || order.priceCents) < cents; }
+const minimumText = (k, cents) => 'NOWPayments does not accept ' + k.label + ' payments below about $' + usdText(cents) + ' (its minimum, mostly network fees). Choose ' + (k.id === 'USDT' ? 'Bitcoin' : 'Tether (USDT)') + ' or a bigger package. Nothing was charged.';
+
+// ---------------- the notification (a verified hint; see the top of this file) ----------------
+// NOWPayments signs JSON.stringify of the body with its keys sorted at every level (HMAC-SHA512,
+// hex). Its Node example also turns arrays into objects while sorting, its PHP and Python examples
+// keep arrays and escape non-ASCII characters: any of these spellings, signed with the IPN secret,
+// is accepted (each still needs the secret).
+function sortDeep(v, arraysAsObjects) {
+  if (Array.isArray(v)) return arraysAsObjects ? Object.keys(v).sort().reduce((o, k) => { o[k] = sortDeep(v[k], true); return o; }, {}) : v.map((x) => sortDeep(x, false));
+  if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = sortDeep(v[k], arraysAsObjects); return o; }, {});
+  return v;
+}
+const asciiJson = (s) => s.replace(/[\u007f-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+function signatures(body, secret) {
+  const texts = new Set([JSON.stringify(sortDeep(body, false)), JSON.stringify(sortDeep(body, true))]);
+  for (const t of [...texts]) texts.add(asciiJson(t));
+  return [...texts].map((t) => crypto.createHmac('sha512', secret).update(t).digest('hex'));
+}
+function sign(body, secret = config().ipnSecret) { return crypto.createHmac('sha512', secret).update(JSON.stringify(sortDeep(body, false))).digest('hex'); }
+function verifySignature(body, header, secret = config().ipnSecret) {
+  const got = String(header || '').trim().toLowerCase();
+  if (!secret || !/^[a-f0-9]{128}$/.test(got) || !body || typeof body !== 'object' || Array.isArray(body)) return false;
+  let ok = false;
+  for (const want of signatures(body, secret)) ok = crypto.timingSafeEqual(Buffer.from(want), Buffer.from(got)) || ok;
+  return ok;
+}
+function notices(db) {
+  const f = require('./financeAdmin').ensure(db);
+  if (!Array.isArray(f.providerNotices)) f.providerNotices = [];
+  return f.providerNotices;
+}
+const short = (v, n = 80) => (v === undefined || v === null ? null : String(v).slice(0, n));
+const PID = /^\d{1,20}$/;
+const ORDER_ID = /^ord_[a-f0-9]{16}$/;
+function paymentsOf(order) { return Array.isArray(order?.nowpayments?.payments) ? order.nowpayments.payments : []; }
+function paymentRecord(order, pid) {
+  const list = paymentsOf(order);
+  let p = list.find((x) => x.id === pid);
+  if (!p) { p = { id: pid, seenAt: new Date().toISOString() }; order.nowpayments.payments = [...list, p]; }
+  return p;
+}
+// Checks and records one notification. Returns { status, message, save }.
+function receiveIpn(db, raw, headers, ip) {
+  const security = require('./security');
+  if (!configured()) return { status: 404, message: 'Unknown provider.' };
+  const c = config();
+  const refuse = (detail, status = 401) => { security.logEvent(db, { type: 'payment_webhook_refused', severity: 'high', ip: ip || null, detail: 'NOWPayments notification refused: ' + detail }); return { status, message: 'Refused.', save: true }; };
+  if (c.ipnIps.length && !c.ipnIps.includes(String(ip || ''))) return refuse('sent from ' + String(ip || 'unknown') + ', not an address in NOWPAYMENTS_IPN_IPS', 403);
+  let body, exact;
+  try { body = JSON.parse(String(raw || '')); exact = parseExact(String(raw || '')); } catch { return refuse('not JSON', 400); }
+  if (!verifySignature(body, headers['x-nowpayments-sig'])) return refuse('x-nowpayments-sig does not match (not signed with this account\'s IPN secret)');
+  // Withdrawal and custody notifications (not used by TokenBlox) are acknowledged and ignored.
+  if (exact.payment_id === undefined || exact.payment_status === undefined) return { status: 200, message: 'Ignored.', save: false };
+  const pid = String(exact.payment_id), orderId = String(exact.order_id || '');
+  if (!PID.test(pid) || !ORDER_ID.test(orderId)) return { status: 200, message: 'Ignored.', save: false };
+  const order = (db.finance?.orders || []).find((o) => o.id === orderId && o.provider === 'nowpayments');
+  if (!order || !order.nowpayments?.invoiceId) return refuse('order ' + orderId + ' has no NOWPayments invoice', 200);
+  const n = { provider: 'nowpayments', paymentId: pid, invoiceId: short(exact.invoice_id, 20), parentPaymentId: short(exact.parent_payment_id, 20), orderId, status: short(exact.payment_status, 30), payAmount: short(exact.pay_amount, 40), actuallyPaid: short(exact.actually_paid, 40), payCurrency: short(exact.pay_currency, 20), priceAmount: short(exact.price_amount, 20), priceCurrency: short(exact.price_currency, 10), outcomeAmount: short(exact.outcome_amount, 40), outcomeCurrency: short(exact.outcome_currency, 20), updatedAt: short(exact.updated_at, 40) };
+  const list = notices(db);
+  if (list.some((x) => x.provider === 'nowpayments' && x.paymentId === pid && x.status === n.status && x.actuallyPaid === n.actuallyPaid && x.updatedAt === n.updatedAt)) return { status: 200, message: 'Already recorded.', save: false };
+  list.push({ id: require('./store').id('pnt'), ...n, receivedAt: new Date().toISOString(), state: 'pending' });
+  // The payment is now known, so the payout job asks NOWPayments about it. What the order page
+  // shows meanwhile is NOWPayments' own status (a newer notice never loses to an older one).
+  const p = paymentRecord(order, pid);
+  if (!p.checkedAt && STATUSES.includes(n.status) && String(n.updatedAt || '') >= String(p.notifiedAt || '')) { p.status = n.status; p.notifiedAt = n.updatedAt || null; }
+  return { status: 200, message: 'Recorded.', save: true };
+}
+
+// ---------------- money owed back to payers ----------------
+// Coin NOWPayments forwarded to TokenBlox's wallet for an order but that TokenBlox did not use for
+// it: more than the price, a short payment, a repeated deposit, a second payment, a payment it
+// could not confirm. It is never credited: it is kept on the order (order.nowpayments.owedBack)
+// as owed back to the payer until the owner records that it was returned from the wallet.
+const OWED_KINDS = { overpaid: 'paid more than the price', partial: 'only part of the price was paid', late: 'paid after the order had ended', extra: 'paid again after the order was paid', repeat: 'sent again to the same payment address', review: 'paid, but it could not be confirmed for the order' };
+function owedOf(order) { return Array.isArray(order?.nowpayments?.owedBack) ? order.nowpayments.owedBack : []; }
+function recordOwed(db, order, { paymentId, coin: c, amount, kind, nowMs = Date.now() }) {
+  const got = units(amount);
+  if (got === null || got <= 0n || !order.nowpayments) return null;
+  // Once per payment: a repeated check records nothing.
+  if (owedOf(order).some((x) => x.paymentId === paymentId && x.kind === kind)) return null;
+  const entry = { id: require('./store').id('owe'), paymentId: String(paymentId), coin: String(c || order.cryptoCoin || '').toUpperCase().slice(0, 20), amount: unitsText(got), kind, status: 'open', recordedAt: new Date(nowMs).toISOString() };
+  order.nowpayments.owedBack = [...owedOf(order), entry];
+  require('./store').audit(db, { action: 'finance_nowpayments_owed_recorded', targetType: 'order', targetId: order.id, after: { owedId: entry.id, paymentId: entry.paymentId, coin: entry.coin, amount: entry.amount, kind } });
+  require('./store').notify(db, order.userId, 'wallet', 'Crypto payment not added', entry.amount + ' ' + entry.coin + ' received for order ' + order.id + ' was not added as Tokens. It is owed back to you and returned by hand: open the order to see how.', '/wallet/orders/' + order.id);
+  return entry;
+}
+
+// ---------------- deciding what NOWPayments' answer means ----------------
+// Returns { wait }, { credit, overpaid }, { fail }, { partial }, { refunded }, { review }, { extra }.
+function decide(order, pid, api) {
+  const n = order.nowpayments || {}, k = coin(order.cryptoCoin);
+  if (!api || typeof api !== 'object') return { wait: 'NOWPayments did not answer.' };
+  if (String(api.payment_id ?? '') !== pid) return { review: 'NOWPayments answered for another payment.' };
+  if (String(api.order_id ?? '') !== order.id) return { review: 'NOWPayments lists this payment under another order.' };
+  if (api.invoice_id !== null && api.invoice_id !== undefined && String(api.invoice_id) !== n.invoiceId) return { review: 'The payment belongs to another invoice.' };
+  const status = String(api.payment_status || '');
+  const paid = units(api.actually_paid) ?? 0n;
+  if (String(api.pay_currency || '').toLowerCase() !== k.code) return { review: 'Paid in ' + String(api.pay_currency || 'an unknown coin') + ', not ' + k.code + '.', paid };
+  if (String(api.price_currency || '').toLowerCase() !== 'usd') return { review: 'The payment is not priced in USD.', paid };
+  if (toCents(api.price_amount) !== Number(order.totalCents || order.priceCents)) return { review: 'The payment\'s price (' + String(api.price_amount) + ' USD) is not the order total.', paid };
+  if (WAITING.includes(status) || !status) return { wait: 'Payment ' + (status || 'unknown') + '.' };
+  if (FAILED.includes(status)) return { fail: status, paid };
+  if (status === 'refunded') return { refunded: true };
+  if (status === 'partially_paid') return { partial: true, paid };
+  if (status !== 'finished') return { wait: 'Unknown NOWPayments status ' + status + '.' };
+  if (api.parent_payment_id !== null && api.parent_payment_id !== undefined && String(api.parent_payment_id) !== '') return { review: 'A repeated deposit to an earlier payment\'s address (parent payment ' + String(api.parent_payment_id).slice(0, 20) + ').', paid, kind: 'repeat' };
+  const due = units(api.pay_amount);
+  if (due === null || due <= 0n) return { review: 'NOWPayments did not report the amount asked.', paid };
+  if (paid < due) return { review: 'Underpaid: received ' + String(api.actually_paid) + ' of ' + String(api.pay_amount) + ' ' + k.code + '.', paid, kind: 'partial' };
+  if (n.creditedPaymentId && n.creditedPaymentId !== pid) return { extra: true, paid };
+  return { credit: true, paid, due, overpaid: paid > due ? paid - due : 0n };
+}
+// NOWPayments' fee on a forwarded payment, from its own figures: what was paid less what was
+// forwarded (outcome_amount, in the same coin), valued at the payment's own rate (order total /
+// amount asked). Nothing is assumed: missing or inconsistent figures make it "unknown".
+function feeOf(order, api) {
+  const total = Number(order.totalCents || order.priceCents), k = coin(order.cryptoCoin);
+  const paid = units(api.actually_paid), due = units(api.pay_amount), out = units(api.outcome_amount);
+  if (paid === null || due === null || out === null || due <= 0n || !(total > 0)) return { status: 'unknown', reason: 'NOWPayments did not report the amount paid, asked and forwarded.' };
+  if (String(api.outcome_currency || '').toLowerCase() !== k.code) return { status: 'unknown', reason: 'The payment was forwarded in ' + String(api.outcome_currency || 'an unknown coin') + ', not ' + k.code + '.' };
+  if (out > paid) return { status: 'unknown', reason: 'NOWPayments reports forwarding more than was paid.' };
+  const kept = paid - out;
+  const cents = Number((BigInt(total) * kept * 2n + due) / (due * 2n));
+  if (cents >= total) return { status: 'unknown', reason: 'The fee would be the whole payment.' };
+  return { status: 'ok', feeCents: cents, paid: unitsText(paid), forwarded: unitsText(out), coin: k.id };
+}
+
+// ---------------- settlement proof (the payout transaction on the blockchain) ----------------
+const TOLERANCE_MS = 2 * 3600000;
+function proofReady(id) {
+  if (!walletAddress(id)) return false;
+  if (id === 'USDT') return require('./usdtCheck').configured();
+  if (id === 'BTC') return require('./btcCheck').apisReady();
+  return false;
+}
+// What the payout transaction pays TokenBlox's wallet, read from every configured source, which
+// must agree. Returns { state: verified | pending | rejected | error, reason, units }.
+async function proveUsdt(txHash, { address, notBeforeMs, fetchImpl }) {
+  const usdtCheck = require('./usdtCheck');
+  if (!/^0x[0-9a-f]{64}$/i.test(txHash)) return { state: 'rejected', reason: 'The payout transaction hash is not an Ethereum transaction hash.' };
+  const seen = [];
+  for (const url of usdtCheck.nodeUrls()) {
+    const ev = await usdtCheck.fetchEvidence(txHash, url);
+    if (String(ev.chainId).toLowerCase() !== '0x1') return { state: 'error', reason: 'An Ethereum node is not on mainnet.' };
+    const r = ev.receipt;
+    if (!r) return { state: 'pending', reason: 'The payout transaction is not on Ethereum yet.' };
+    if (String(r.transactionHash || '').toLowerCase() !== txHash.toLowerCase()) return { state: 'error', reason: 'A node answered for another transaction.' };
+    if (String(r.status).toLowerCase() !== '0x1') return { state: 'rejected', reason: 'The payout transaction failed on Ethereum.' };
+    const to = usdtCheck.topicFor(address);
+    let got = 0n;
+    for (const l of r.logs || []) if (!l.removed && String(l.address || '').toLowerCase() === usdtCheck.USDT_CONTRACT && String(l.topics?.[0] || '').toLowerCase() === usdtCheck.TRANSFER_TOPIC && (l.topics || []).length === 3 && String(l.topics[2]).toLowerCase() === to) got += BigInt(l.data);
+    const block = BigInt(r.blockNumber), latest = BigInt(ev.latest), time = Number(BigInt(ev.block.timestamp)) * 1000;
+    seen.push({ got, block, conf: Number(latest - block + 1n), time });
+  }
+  if (!seen.length) return { state: 'error', reason: 'No Ethereum node is set up.' };
+  if (seen.some((s) => s.got !== seen[0].got || s.block !== seen[0].block)) return { state: 'pending', reason: 'The Ethereum nodes do not agree yet.' };
+  const s = seen[0];
+  if (s.got === 0n) return { state: 'rejected', reason: 'The payout transaction sends no USDT to TokenBlox\'s wallet (NOWPAYMENTS_USDT_ADDRESS).' };
+  if (s.time < notBeforeMs - TOLERANCE_MS) return { state: 'rejected', reason: 'The payout transaction is older than the order.' };
+  const minConf = usdtCheck.minConfirmations();
+  if (Math.min(...seen.map((x) => x.conf)) < minConf) return { state: 'pending', reason: 'Waiting for confirmations (' + Math.min(...seen.map((x) => x.conf)) + ' of ' + minConf + ').' };
+  // USDT has 6 decimals: in the 18-decimal units used here.
+  return { state: 'verified', units: s.got * 10n ** 12n, reason: 'On Ethereum: ' + unitsText(s.got * 10n ** 12n) + ' USDT to the payout wallet, ' + Math.min(...seen.map((x) => x.conf)) + ' confirmations.' };
+}
+async function proveBtc(txid, { address, notBeforeMs, fetchImpl }) {
+  const btcCheck = require('./btcCheck'), btc = require('./btc');
+  if (!/^[0-9a-f]{64}$/i.test(txid)) return { state: 'rejected', reason: 'The payout transaction id is not a Bitcoin transaction id.' };
+  const urls = btcCheck.apiUrls();
+  const txs = [], tips = [];
+  for (const url of urls) { const a = btcCheck.api(url, { fetchImpl }); txs.push(await a.tx(txid.toLowerCase())); tips.push(await a.tip()); }
+  if (txs.some((t) => !t)) return { state: 'pending', reason: 'The payout transaction is not on Bitcoin yet (by both APIs).' };
+  if (!btcCheck.sameTx(txs[0], txs[1])) return { state: 'pending', reason: 'The two Bitcoin APIs do not agree on the transaction yet.' };
+  const tx = txs[0], to = btc.normalize(address);
+  const sats = tx.vout.filter((o) => btc.normalize(o.scriptpubkey_address || '') === to).reduce((s, o) => s + Number(o.value), 0);
+  if (!sats) return { state: 'rejected', reason: 'The payout transaction pays nothing to TokenBlox\'s wallet (NOWPAYMENTS_BTC_ADDRESS).' };
+  if (!tx.status?.confirmed || !txs[1].status?.confirmed || tx.status.block_hash !== txs[1].status.block_hash) return { state: 'pending', reason: 'Not mined yet (or the APIs see it in different blocks).' };
+  if (tx.status.block_time * 1000 < notBeforeMs - TOLERANCE_MS) return { state: 'rejected', reason: 'The payout transaction is older than the order.' };
+  const conf = Math.min(...tips.map((h) => h - tx.status.block_height + 1)), minConf = btcCheck.minConfirmations();
+  if (conf < minConf) return { state: 'pending', reason: conf + ' of ' + minConf + ' confirmations.' };
+  return { state: 'verified', units: BigInt(sats) * 10n ** 10n, reason: 'On Bitcoin: ' + btc.btcText(sats) + ' BTC to the payout wallet, ' + conf + ' confirmations.' };
+}
+// The proof for one credited order (network only; the caller compares it with the books).
+async function prove(order, opts = {}) {
+  const n = order.nowpayments, k = coin(order.cryptoCoin), hash = String(n.payoutHash || '');
+  if (!hash) return { state: 'pending', reason: 'NOWPayments has not reported the payout transaction yet.' };
+  const address = walletAddress(k.id);
+  const notBeforeMs = Date.parse(order.createdAt);
+  try { return k.id === 'USDT' ? await proveUsdt(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }) : await proveBtc(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }); } catch (e) { return { state: 'error', reason: String(e?.message || e).replace(/https?:\/\/\S+/g, '[url]').slice(0, 160) }; }
+}
+// A payout transaction may carry several payments: it must pay the wallet at least what
+// NOWPayments reported forwarding for every order that names it.
+function claimsOn(db, order) {
+  const hash = String(order.nowpayments.payoutHash || '').toLowerCase();
+  return pOrders(db).filter((o) => o.cryptoCoin === order.cryptoCoin && String(o.nowpayments.payoutHash || '').toLowerCase() === hash && o.nowpayments.forwarded && !['refunded', 'charged_back'].includes(o.status)).reduce((s, o) => s + (units(o.nowpayments.forwarded) ?? 0n), 0n);
+}
+
+// ---------------- the background job (payout tick) ----------------
+function dropFailedStep() { try { require('./store').discardUncommitted(); } catch {} }
+const atomic = (fn) => async () => { try { return await fn(); } catch (e) { dropFailedStep(); throw e; } };
+let syncRunning = false;
+async function sync(loadDb, saveDb, opts = {}) {
+  if (syncRunning) return { checked: 0, applied: 0, settled: 0, busy: true };
+  syncRunning = true;
+  try { return await syncOnce(loadDb, saveDb, opts); } finally { syncRunning = false; }
+}
+const pOrders = (db) => (db.finance?.orders || []).filter((o) => o.provider === 'nowpayments' && o.nowpayments?.invoiceId);
+// Payments to ask NOWPayments about: not finished with, with a new notice or not asked for two
+// minutes, for up to seven days; and a credited payment until its payout transaction is known.
+function dueChecks(db, nowMs) {
+  const pending = new Set(notices(db).filter((x) => x.provider === 'nowpayments' && x.state === 'pending').map((x) => x.paymentId));
+  const out = [];
+  for (const o of pOrders(db)) for (const p of paymentsOf(o)) {
+    if (p.done && !(p.id === o.nowpayments.creditedPaymentId && o.status === 'captured' && !o.nowpayments.payoutHash)) continue;
+    if (p.stale) continue;
+    if (pending.has(p.id) || nowMs - Date.parse(p.checkedAt || 0) >= POLL_MS) out.push([o.id, p.id]);
+  }
+  return out;
+}
+async function syncOnce(loadDb, saveDb, opts = {}) {
+  // Switched off (keys removed): nothing is asked of NOWPayments, but payments already credited
+  // still settle (blockchain proof or the owner's confirmation need no NOWPayments call).
+  if (!configured()) return { checked: 0, applied: 0, settled: await settleWaiting(loadDb, saveDb, opts) };
+  const security = require('./security'), payments = require('./payments');
+  const nowMs = opts.nowMs || Date.now();
+  // 1. What to ask; orders whose invoice ended unpaid fail; payments unfinished for 7 days go to the owner.
+  const todo = await security.serialize(async () => {
+    const db = loadDb();
+    let changed = false;
+    for (const o of pOrders(db)) {
+      for (const p of paymentsOf(o)) if (!p.done && !p.stale && nowMs - Date.parse(p.seenAt || o.nowpayments.createdAt) >= STALE_MS) { p.stale = new Date(nowMs).toISOString(); changed = true; flagOwner(db, o, 'nowpayments_review', 'Order ' + o.id + ': payment ' + p.id + ' was not finished by NOWPayments within 7 days (last status: ' + (p.status || 'unknown') + '). No Tokens were added; check it in NOWPayments.'); }
+      if (o.status === 'created' && nowMs - Date.parse(o.nowpayments.createdAt) >= FAIL_AFTER_MS && !paymentsOf(o).some((p) => !p.done && !p.stale)) {
+        const r = payments.applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:invoice:' + o.nowpayments.invoiceId + ':ended', type: 'failed', orderId: o.id, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+        if (r.applied || r.duplicate) { o.nowpayments.endedAt = o.nowpayments.endedAt || new Date(nowMs).toISOString(); changed = true; }
+      }
+    }
+    if (changed) saveDb(db);
+    return dueChecks(db, nowMs);
+  });
+  // 2. Ask NOWPayments.
+  const answers = [];
+  for (const [oid, pid] of todo) { try { answers.push({ oid, pid, api: await getPayment(pid, opts) }); } catch (e) { answers.push({ oid, pid, api: null, err: String(e.message || e).slice(0, 80) }); } }
+  // 3. Apply each answer in its own queued step: a failure drops only that step's changes.
+  let applied = 0;
+  for (const a of answers) {
+    try {
+      applied += await security.serialize(atomic(async () => { const db = loadDb(); const r = applyAnswer(db, payments, a, nowMs); saveDb(db); return r; }));
+    } catch (e) {
+      const why = String(e?.message || e).slice(0, 120);
+      await security.serialize(async () => {
+        dropFailedStep();
+        const db = loadDb(), order = pOrders(db).find((o) => o.id === a.oid);
+        if (!order) return;
+        const p = paymentsOf(order).find((x) => x.id === a.pid); if (p) p.checkedAt = new Date(nowMs).toISOString();
+        flagOwner(db, order, 'nowpayments_review', 'Order ' + order.id + ': checking NOWPayments\' answer for payment ' + a.pid + ' failed (' + why + '). No Tokens were added; check it in NOWPayments.');
+        saveDb(db);
+      }).catch(() => {});
+    }
+  }
+  const settled = await settleWaiting(loadDb, saveDb, opts);
+  // Keep NOWPayments' minimums fresh for the checkout (a failure only leaves them unknown).
+  for (const k of COINS) if (knownMinimum(k.id, nowMs) === null) { try { await refreshMinimum(k.id, opts); } catch {} }
+  return { checked: answers.length, applied, settled };
+}
+function applyAnswer(db, payments, a, nowMs) {
+  const order = pOrders(db).find((o) => o.id === a.oid);
+  const p = order && paymentsOf(order).find((x) => x.id === a.pid);
+  if (!p) return 0;
+  const n = order.nowpayments, k = coin(order.cryptoCoin), at = new Date(nowMs).toISOString();
+  p.checkedAt = at;
+  for (const x of notices(db)) if (x.provider === 'nowpayments' && x.paymentId === a.pid && x.state === 'pending') { x.state = 'checked'; x.checkedAt = at; }
+  if (!a.api) return 0;
+  const api = a.api;
+  // NOWPayments' figures for this payment, as shown on the order page and in Admin → Finance.
+  Object.assign(p, { status: short(api.payment_status, 30), payAmount: short(api.pay_amount, 40), actuallyPaid: short(api.actually_paid, 40), outcomeAmount: short(api.outcome_amount, 40), outcomeCurrency: short(api.outcome_currency, 20), payinHash: short(api.payin_hash, 100), payoutHash: short(api.payout_hash, 100), parentPaymentId: short(api.parent_payment_id, 20), updatedAt: short(api.updated_at, 40) });
+  // A credited payment: only its payout transaction is still awaited.
+  if (n.creditedPaymentId === a.pid && order.status !== 'created') {
+    if (String(api.payment_status) === 'refunded' && !p.refundSeen) { p.refundSeen = at; flagOwner(db, order, 'nowpayments_review', 'Order ' + order.id + ': NOWPayments now reports the credited payment ' + a.pid + ' as refunded. Check it; if the money went back to the payer, record the refund in Admin → Finance → NOWPayments.'); }
+    if (api.payout_hash && !n.payoutHash) n.payoutHash = String(api.payout_hash).slice(0, 100);
+    if (n.payoutHash) p.done = at;
+    return 0;
+  }
+  const d = decide(order, a.pid, api);
+  if (d.wait) return 0;
+  p.done = at;
+  const flagOnce = (type, text) => { if (p.flagged !== text) { p.flagged = text; flagOwner(db, order, type, 'Order ' + order.id + ' (payment ' + a.pid + '): ' + text); } };
+  if (d.review) {
+    p.review = d.review;
+    flagOnce('nowpayments_review', d.review + ' No Tokens were added.');
+    // Owed back in the coin that was really paid (a wrong-asset deposit is in another coin).
+    const paidCoin = coinByCode(api.pay_currency)?.id || String(api.pay_currency || k.id).toUpperCase().slice(0, 20);
+    if (d.paid > 0n) recordOwed(db, order, { paymentId: a.pid, coin: paidCoin, amount: unitsText(d.paid), kind: d.kind || 'review', nowMs });
+    return 0;
+  }
+  if (d.fail) {
+    if (d.paid > 0n) { recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.paid), kind: 'partial', nowMs }); flagOnce('nowpayments_partial_payment', 'ended ' + d.fail + ' after ' + unitsText(d.paid) + ' ' + k.code + ' arrived. No Tokens were added; it is recorded as owed back.'); }
+    return 0;
+  }
+  if (d.partial) {
+    recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.paid), kind: 'partial', nowMs });
+    flagOnce('nowpayments_partial_payment', 'partially paid (' + unitsText(d.paid) + ' of ' + String(api.pay_amount) + ' ' + k.code + '). No Tokens were added; it is recorded as owed back: return it from the wallet by hand, then record it in Admin → Finance → NOWPayments.');
+    return 0;
+  }
+  if (d.refunded) return 0;
+  if (d.extra) {
+    recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.paid), kind: 'extra', nowMs });
+    flagOnce('nowpayments_late_payment', 'a second payment of ' + unitsText(d.paid) + ' ' + k.code + ' arrived after the order was paid. It is recorded as owed back.');
+    return 0;
+  }
+  // d.credit: every check passed.
+  if (owedOf(order).some((x) => x.paymentId === a.pid && x.status === 'returned')) { p.review = 'Money from this payment was already returned to the payer.'; flagOnce('nowpayments_review', p.review + ' Not credited; check it in NOWPayments.'); return 0; }
+  const r = payments.applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:' + a.pid + ':paid', type: 'captured', orderId: order.id, txnId: a.pid, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+  if (!r.applied) {
+    // The order could not take this payment (cancelled, or ended and paid another way): the money is owed back.
+    p.review = 'NOWPayments confirmed the payment, but the order could not take it (' + String(r.error || 'duplicate') + ').';
+    if (!r.duplicate) { recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.paid), kind: 'late', nowMs }); flagOnce('nowpayments_late_payment', p.review + ' It is recorded as owed back.'); }
+    return 0;
+  }
+  n.creditedPaymentId = a.pid;
+  n.forwarded = decimalText(api.outcome_amount);
+  if (api.payout_hash) n.payoutHash = String(api.payout_hash).slice(0, 100);
+  else delete p.done;
+  delete n.review;
+  // NOWPayments' fee: a problem with it never undoes the credit; the owner is told and enters it.
+  n.fee = { ...feeOf(order, api), at: new Date(nowMs).toISOString() };
+  if (n.fee.status !== 'ok') flagOwner(db, order, 'nowpayments_fee_unknown', 'Order ' + order.id + ': ' + n.fee.reason + ' The payment settles once you record NOWPayments\' fee in Admin → Finance → NOWPayments.');
+  if (d.overpaid > 0n) {
+    recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.overpaid), kind: 'overpaid', nowMs });
+    flagOwner(db, order, 'nowpayments_overpaid', 'Order ' + order.id + ' was overpaid by ' + unitsText(d.overpaid) + ' ' + k.code + '. The Tokens for the order were added; the difference is recorded as owed back: return it from the wallet by hand, then record it in Admin → Finance → NOWPayments.');
+  }
+  return 1;
+}
+// Why a credited payment may not settle yet, or null.
+function settleStop(o) {
+  const n = o.nowpayments;
+  if (n.settleBlocked) return 'blocked';
+  if (n.fee?.status !== 'ok') return 'fee';
+  if (!n.payoutHash && !n.receivedConfirmed) return 'payout';
+  if (!n.receivedConfirmed && !proofReady(o.cryptoCoin)) return 'manual';
+  return null;
+}
+function unsettled(db) { return pOrders(db).filter((o) => o.status === 'captured' && !o.settledAt && o.nowpayments.creditedPaymentId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))); }
+function settleEvent(db, o, nowMs) {
+  const n = o.nowpayments, tries = Number(n.settleAttempt || 0);
+  return require('./payments').applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:' + n.creditedPaymentId + ':settled' + (tries ? ':' + tries : ''), type: 'settled', orderId: o.id, txnId: n.creditedPaymentId, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: Number(n.fee?.feeCents || 0) }, nowMs);
+}
+async function settleWaiting(loadDb, saveDb, opts = {}) {
+  const security = require('./security'), payments = require('./payments');
+  const nowMs = opts.nowMs || Date.now();
+  const todo = await security.serialize(async () => unsettled(loadDb()).filter((o) => !settleStop(o) && nowMs - Date.parse(o.nowpayments.proof?.at || 0) >= POLL_MS).map((o) => o.id));
+  let settled = 0;
+  for (const oid of todo) {
+    const snap = await security.serialize(async () => { const o = unsettled(loadDb()).find((x) => x.id === oid); return o ? JSON.parse(JSON.stringify(o)) : null; });
+    if (!snap) continue;
+    let proof = snap.nowpayments.receivedConfirmed ? { state: 'verified', reason: 'Confirmed by the owner.' } : await prove(snap, opts);
+    try {
+      const ok = await security.serialize(atomic(async () => {
+        const db = loadDb(), o = unsettled(db).find((x) => x.id === oid);
+        if (!o || settleStop(o)) return false;
+        if (proof.state === 'verified' && !o.nowpayments.receivedConfirmed && proof.units < claimsOn(db, o)) proof = { state: 'rejected', reason: 'The payout transaction pays the wallet less than NOWPayments reported forwarding for the payments that name it.' };
+        o.nowpayments.proof = { at: new Date(nowMs).toISOString(), state: proof.state, reason: String(proof.reason || '').slice(0, 200) };
+        if (proof.state === 'rejected') {
+          o.nowpayments.settleBlocked = { at: o.nowpayments.proof.at, reason: o.nowpayments.proof.reason };
+          flagOwner(db, o, 'nowpayments_review', 'Order ' + o.id + ' did not settle: ' + o.nowpayments.proof.reason + ' Check the payout in NOWPayments and in the wallet; then confirm it arrived, or record a refund, in Admin → Finance → NOWPayments.');
+          saveDb(db); return false;
+        }
+        if (proof.state !== 'verified') { saveDb(db); return false; }
+        const r = settleEvent(db, o, nowMs);
+        if (!r.applied) { o.nowpayments.settleBlocked = { at: o.nowpayments.proof.at, reason: String(r.error || 'refused').slice(0, 160) }; flagOwner(db, o, 'nowpayments_review', 'Order ' + o.id + ' could not be settled (' + o.nowpayments.settleBlocked.reason + ').'); }
+        saveDb(db);
+        return Boolean(r.applied);
+      }));
+      if (ok) settled++;
+    } catch (e) { dropFailedStep(); console.error('[nowpayments] settling ' + oid, String(e?.message || e).slice(0, 120)); }
+  }
+  if (settled) {
+    await security.serialize(atomic(async () => { const db = loadDb(); payments.clearDue(db, nowMs); saveDb(db); }))
+      .catch((e) => { dropFailedStep(); console.error('[nowpayments] clearing after settlement', String(e?.message || e).slice(0, 120)); });
+  }
+  return settled;
+}
+
+// ---------------- owner actions (Admin → Finance → NOWPayments; owner + two-step code) ----------------
+// Each is audited and raises a security event. NOWPayments is never asked to move money: refunds
+// and returns are made by hand from TokenBlox's own wallet and only recorded here.
+const REFUNDABLE = ['captured', 'settled', 'cleared', 'dispute_won'];
+const isOwner = (u) => Boolean(u) && require('./roles').isOwner(u);
+const cleanReason = (r) => String(r || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+function npOrder(db, orderId) { return pOrders(db).find((x) => x.id === orderId) || null; }
+function ownerAudit(db, actor, action, o, why, before, after) {
+  require('./store').audit(db, { actorUserId: actor.id, action: 'finance_nowpayments_' + action, targetType: 'order', targetId: o.id, reason: why, before, after });
+  require('./security').logEvent(db, { type: 'finance_nowpayments_' + action, severity: 'high', userId: o.userId, detail: '@' + actor.username + ' ' + action.replace(/_/g, ' ') + ' for order ' + o.id + ': ' + why });
+}
+// A refund the owner made by hand from the payout wallet, for the order's full total: the normal
+// refund rules (payments.reverseOrder) take the Tokens back. Once per order.
+function recordManualRefund(db, actor, orderId, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a refund.' };
+  const o = npOrder(db, orderId);
+  if (!o || !o.nowpayments.creditedPaymentId) return { error: 'NOWPayments order not found.' };
+  if (o.status === 'refunded') return { error: 'This refund is already recorded.' };
+  if (!REFUNDABLE.includes(o.status)) return { error: 'Only a paid order can be refunded (this one is ' + o.status + ').' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write what you refunded and how (at least 10 characters).' };
+  const before = { status: o.status, settledAt: o.settledAt || null };
+  const r = require('./payments').applyVerified(db, 'nowpayments', { provider: 'nowpayments', eventId: 'nowpayments:' + o.nowpayments.creditedPaymentId + ':refunded', type: 'refunded', orderId: o.id, txnId: o.nowpayments.creditedPaymentId, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+  if (!r.applied) return { error: r.duplicate ? 'This refund is already recorded.' : 'The refund could not be recorded: ' + String(r.error || 'refused') };
+  o.nowpayments.manualRefund = { at: new Date(nowMs).toISOString(), byUserId: actor.id, reason: why.slice(0, 300) };
+  const x = (db.finance.exposures || []).find((e) => e.orderId === o.id);
+  ownerAudit(db, actor, 'manual_refund', o, why, before, { status: o.status, owedTokens: x ? x.tokens : 0 });
+  return { ok: true, order: o, exposure: x || null };
+}
+// NOWPayments' fee for a payment whose figures were unclear, as the owner reads it in NOWPayments:
+// TokenBlox's cost in dollars. The payment may then settle; the fee is booked with the settlement.
+function resolveFee(db, actor, orderId, feeDollars, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a fee.' };
+  const o = npOrder(db, orderId);
+  if (!o || o.status !== 'captured' || !o.nowpayments.creditedPaymentId) return { error: 'That payment is not waiting to settle.' };
+  if (o.nowpayments.fee?.status === 'ok') return { error: 'This payment\'s fee is already recorded.' };
+  const total = Number(o.totalCents || o.priceCents), raw = String(feeDollars ?? '').trim();
+  const cents = /^\d+(\.\d{1,2})?$/.test(raw) ? Math.round(Number(raw) * 100) : NaN;
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents >= total) return { error: 'Enter NOWPayments\' fee in dollars, from 0 up to less than the order total.' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write where the figure comes from (at least 10 characters).' };
+  const before = { fee: o.nowpayments.fee || null };
+  o.nowpayments.fee = { status: 'ok', feeCents: cents, source: 'owner', at: new Date(nowMs).toISOString(), byUserId: actor.id };
+  ownerAudit(db, actor, 'fee_recorded', o, why, before, { feeCents: cents });
+  return { ok: true, order: o };
+}
+// The owner confirms the payment arrived in the payout wallet (when the blockchain check is not set
+// up, or it was set aside): with the transaction, it settles on the next run. Or allows a payment
+// set aside to be checked again.
+function confirmReceived(db, actor, orderId, txid, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can confirm a payment arrived.' };
+  const o = npOrder(db, orderId);
+  if (!o || o.status !== 'captured' || o.settledAt || !o.nowpayments.creditedPaymentId) return { error: 'That payment is not waiting to settle.' };
+  if (o.nowpayments.receivedConfirmed) return { error: 'Already confirmed.' };
+  const tx = String(txid || '').trim();
+  if (!(o.cryptoCoin === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : /^0x[0-9a-fA-F]{64}$/.test(tx))) return { error: o.cryptoCoin === 'BTC' ? 'Enter the Bitcoin transaction id that paid the wallet (64 characters).' : 'Enter the transaction hash that paid the wallet (0x and 64 characters).' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write what you checked in the wallet (at least 10 characters).' };
+  const before = { settleBlocked: o.nowpayments.settleBlocked || null, payoutHash: o.nowpayments.payoutHash || null };
+  o.nowpayments.receivedConfirmed = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: tx.toLowerCase(), reason: why.slice(0, 300) };
+  if (o.nowpayments.settleBlocked) { delete o.nowpayments.settleBlocked; o.nowpayments.settleAttempt = Number(o.nowpayments.settleAttempt || 0) + 1; }
+  ownerAudit(db, actor, 'received_confirmed', o, why, before, { txid: tx.toLowerCase() });
+  return { ok: true, order: o };
+}
+function allowAgain(db, actor, orderId, reason) {
+  if (!isOwner(actor)) return { error: 'Only the owner can change settlement.' };
+  const o = npOrder(db, orderId);
+  if (!o || o.status !== 'captured' || o.settledAt) return { error: 'That payment is not waiting to settle.' };
+  if (!o.nowpayments.settleBlocked) return { error: 'This payment is not set aside.' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
+  const before = { settleBlocked: o.nowpayments.settleBlocked };
+  delete o.nowpayments.settleBlocked; delete o.nowpayments.proof;
+  o.nowpayments.settleAttempt = Number(o.nowpayments.settleAttempt || 0) + 1;
+  ownerAudit(db, actor, 'settlement_allowed', o, why, before, {});
+  return { ok: true, order: o };
+}
+// The owner returned money owed back to a payer by hand from the payout wallet. Nothing in the books
+// changes: that money was never TokenBlox's. Once only; never blocked by the emergency pause.
+function recordOwedReturned(db, actor, orderId, owedId, txid, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a returned payment.' };
+  const o = npOrder(db, orderId), x = o ? owedOf(o).find((y) => y.id === owedId) : null;
+  if (!x) return { error: 'That amount owed back was not found.' };
+  if (x.status !== 'open') return { error: 'This amount is already ' + x.status + '.' };
+  const tx = String(txid || '').trim();
+  if (!(x.coin === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : /^0x[0-9a-fA-F]{64}$/.test(tx))) return { error: x.coin === 'BTC' ? 'Enter the Bitcoin transaction id of the return (64 characters).' : 'Enter the transaction hash of the return (0x and 64 characters).' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write what you returned and to which address (at least 10 characters).' };
+  const before = { owedId: x.id, status: x.status };
+  x.status = 'returned';
+  x.returned = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: tx.toLowerCase(), reason: why.slice(0, 300) };
+  ownerAudit(db, actor, 'owed_returned', o, why, before, { owedId: x.id, status: x.status, coin: x.coin, amount: x.amount, txid: x.returned.txid });
+  return { ok: true, order: o, owed: x };
+}
+// A payment whose notification never arrived (the buyer says they paid): the owner adds its
+// payment id from the NOWPayments dashboard and the job checks it like any other. The id adds
+// nothing by itself: NOWPayments' answer must still name this order, invoice, price and coin.
+function addPaymentId(db, actor, orderId, paymentId, reason) {
+  if (!isOwner(actor)) return { error: 'Only the owner can add a payment id.' };
+  const o = npOrder(db, orderId);
+  if (!o) return { error: 'NOWPayments order not found.' };
+  const pid = String(paymentId || '').trim();
+  if (!PID.test(pid)) return { error: 'Enter the payment id from NOWPayments (digits only).' };
+  if (paymentsOf(o).some((p) => p.id === pid)) return { error: 'That payment is already known for this order.' };
+  if (pOrders(db).some((x) => paymentsOf(x).some((p) => p.id === pid))) return { error: 'That payment id belongs to another order.' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
+  const p = paymentRecord(o, pid);
+  p.addedBy = actor.id;
+  ownerAudit(db, actor, 'payment_added', o, why, null, { paymentId: pid });
+  return { ok: true, order: o };
+}
+// For Admin → Finance.
+function view(db) {
+  const all = pOrders(db);
+  const waiting = unsettled(db).map((o) => ({ order: o, why: settleStop(o) }));
+  const refundable = all.filter((o) => REFUNDABLE.includes(o.status) && o.nowpayments.creditedPaymentId).slice(-50).reverse();
+  const open = all.filter((o) => o.status === 'created').slice(-50).reverse();
+  const owedAll = all.flatMap((o) => owedOf(o).map((x) => ({ order: o, owed: x })));
+  const owedOpen = owedAll.filter((r) => r.owed.status === 'open');
+  const owedDone = owedAll.filter((r) => r.owed.status !== 'open').slice(-20).reverse();
+  const totals = {};
+  for (const r of owedOpen) totals[r.owed.coin] = (totals[r.owed.coin] || 0n) + (units(r.owed.amount) ?? 0n);
+  return { waiting, refundable, open, owedOpen, owedDone, owedTotals: Object.entries(totals).map(([c, u]) => unitsText(u) + ' ' + c), proofReady: Object.fromEntries(COINS.map((k) => [k.id, proofReady(k.id)])), settledBookedCents: require('./journal').balance(db, 'provider:nowpayments:settled'), clearingBookedCents: require('./journal').balance(db, 'provider:nowpayments:clearing') };
+}
+// Coin owed back to payers (open), for one coin: in TokenBlox's wallet, but not TokenBlox's money.
+function owedCoin(db, id) {
+  let sum = 0n;
+  for (const o of pOrders(db)) for (const x of owedOf(o)) if (x.status === 'open' && x.coin === id) sum += units(x.amount) ?? 0n;
+  return sum;
+}
+
+function flagOwner(db, order, type, detail) {
+  const f = require('./financeAdmin').ensure(db);
+  f.riskFlags = Array.isArray(f.riskFlags) ? f.riskFlags : [];
+  if (f.riskFlags.some((x) => x.type === type && x.detail === detail)) return;
+  f.riskFlags.push({ id: require('./store').id('risk'), userId: order.userId, type, detail, createdAt: new Date().toISOString() });
+  require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
+}
+
+module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, walletAddress, walletProblem, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId };

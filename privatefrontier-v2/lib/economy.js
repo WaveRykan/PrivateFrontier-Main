@@ -533,15 +533,16 @@ function recordOrderMargin(db, order, { settlementCents, source }) {
 // any country sells Tokens, in every country with a tax rule plus all the others together).
 function marginEstimates(db) {
   const s = fa().settings(db), payments = require('./payments'), countries = require('./countries'), finance = require('./finance');
-  // Token sales go through Plisio now (Xsolla was removed, October 2026): its fee estimate.
-  const pf = s.providerFees?.plisio || null;
+  // Token sales go through NOWPayments now (Xsolla, PayDo and Plisio were removed, October
+  // 2026): its fee estimate.
+  const pf = s.providerFees?.nowpayments || null;
   const selling = countries.COUNTRIES.filter((c) => countries.allowed(db, c.code, 'token_purchase')).map((c) => c.code);
   const rules = taxRules(db).filter((r) => r.kind !== 'withholding' && (r.appliesTo || []).includes('tokens'));
   const groups = rules.filter((r) => !selling.length || selling.includes(r.country)).map((r) => ({ label: countries.NAME.get(r.country) || r.country, countries: [r.country], rule: r }));
   const others = selling.filter((c) => !rules.some((r) => r.country === c));
   if (!selling.length || others.length) groups.push({ label: selling.length ? others.length + ' other countr' + (others.length === 1 ? 'y' : 'ies') + ' (no tax rule entered)' : 'Countries without a tax rule', countries: others, rule: null });
   const missing = [];
-  if (!pf) missing.push('Plisio fees (Admin → Finance → Fees, provider "plisio")');
+  if (!pf) missing.push('NOWPayments fees (Admin → Finance → Fees, provider "nowpayments")');
   if (!s.refundLossBps) missing.push('expected refunds and chargebacks');
   if (!s.businessTaxBps) missing.push('business tax');
   // No tax rule is never read as "no VAT": those countries are shown without tax and listed here.

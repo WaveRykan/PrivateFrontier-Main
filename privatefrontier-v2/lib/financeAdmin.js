@@ -60,10 +60,7 @@ const DEFAULTS = {
   // need a live payment provider, not payouts. (Owner decision: the lawyer's approval, the
   // provider's written approval and identity checks are no longer manual launch blockers; the
   // provider's own requirements still apply, because only a live, approved project takes money.)
-  tokenSalesEnabled: false,
-  // Plisio (owner decision, October 2026): the most settled money that may sit at Plisio and
-  // count as business money. 0 until the owner sets it: no Plisio payment settles.
-  plisioHeldCapCents: 0
+  tokenSalesEnabled: false
 };
 
 // [key, label, min, max, unit] for the numeric settings form. Money is entered in dollars or
@@ -87,8 +84,7 @@ const NUMERIC = [
   ['delayThresholdCents', 'Delay grants from', 100, 10000000, 'usd'],
   ['delayHours', 'Delay length', 24, 168, 'hours'],
   ['mfaWindowMinutes', 'Minutes a two-step code stays valid', 1, 30, 'minutes'],
-  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd'],
-  ['plisioHeldCapCents', 'Plisio: most settled money left at Plisio', 0, 10000000, 'usd']
+  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd']
 ];
 
 function ensure(db) {
@@ -139,10 +135,9 @@ function tokenSalesChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['countries', 'At least one country allows buying Tokens (Admin → Countries)', (() => { try { return require('./countries').anyCountryFor(db, 'token_purchase'); } catch { return false; } })()],
     ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
-    // A Plisio payment only becomes usable cash-match money once it settles, and it settles only
-    // within this limit (lib/plisio.js settleWaiting): at $0 bought Tokens would never clear
-    // unless business funds already cover them.
-    ['plisio_settlement', 'Plisio settlement limit is set above $0 (Holds and reserves → "Plisio: most settled money left at Plisio")', !require('./plisio').live() || Number(s.plisioHeldCapCents) > 0],
+    // A NOWPayments payment settles once its payout to TokenBlox's wallet is checked on the
+    // blockchain (lib/nowpayments.js): the wallets it pays must be known.
+    ['nowpayments_wallets', 'NOWPayments payout wallets are set (NOWPAYMENTS_BTC_ADDRESS and NOWPAYMENTS_USDT_ADDRESS)', !require('./nowpayments').live() || !require('./nowpayments').walletProblem()],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
   ].map(([key, label, ok]) => ({ key, label, ok }));

@@ -7036,7 +7036,7 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
    cards), so on desktops they sit 3 + 3 + 3 instead of five rows of two. Phones keep two columns. */
 @media (min-width:1001px){.sp-form .support-category-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
-/* Plisio crypto checkout (owner live test): the coin options sit under a "Crypto" heading in the
+/* Crypto checkout (NOWPayments): the coin options sit under a "Crypto" heading in the
    Choose payment method step, and the order page shows the invoice details. */
 .pay-crypto{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.02)}
 .pay-crypto-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 4px}

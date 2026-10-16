@@ -20,8 +20,9 @@ function applyNonce(html, nonce) {
 // Only providers that are switched on (their credentials set) are listed.
 function checkoutOrigins() {
   const out = [];
-  // Plisio invoices live on plisio.net or a subdomain (lib/plisio.js checks the invoice address).
-  try { if (require('./plisio').configured()) out.push('https://plisio.net', 'https://*.plisio.net'); } catch {}
+  // NOWPayments invoices live on nowpayments.io or a subdomain (lib/nowpayments.js checks the
+  // invoice address).
+  try { if (require('./nowpayments').configured()) out.push('https://nowpayments.io', 'https://*.nowpayments.io'); } catch {}
   return out;
 }
 

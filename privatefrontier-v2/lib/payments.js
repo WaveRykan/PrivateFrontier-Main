@@ -44,22 +44,25 @@ const PROVIDERS = {
     },
     checkoutUrl(order) { return '/wallet/orders/' + order.id; }
   },
-  // Xsolla (October 2026: Xsolla declined TokenBlox) and PayDo (October 2026: removed by owner
-  // decision; Plisio is the only payment provider) are not providers any more, so nothing can be
-  // bought, paid or confirmed through them. Orders, payment events and journal entries they made
-  // before stay as they are and are read like any other provider's ("provider:xsolla:…" accounts,
-  // order.provider 'xsolla' / 'paydo'). An unpaid one keeps its status: see RETIRED / discontinued.
-  // Plisio crypto invoices (lib/plisio.js): BTC and USDT ERC-20. A live provider for players
-  // only with PLISIO_PUBLIC=1 (and then still only while Token sales are on); with
-  // PLISIO_OWNER_TEST=1 alone it is the owner's live test and never counts as live. Business
-  // deposits (kind 'capital') are the owner's alone. Its signed callbacks are only hints; every
-  // payment is confirmed through Plisio's authenticated API by plisio.sync before Tokens are added.
-  plisio: {
-    label: 'Crypto (Plisio)',
-    get live() { return require('./plisio').live(); },
-    enabled: () => require('./plisio').enabled(),
-    allowedFor: (db, user, kind) => require('./plisio').allowedFor(db, user, kind),
-    verify() { return { error: 'Plisio callbacks are handled by lib/plisio.js' }; },
+  // Xsolla (October 2026: Xsolla declined TokenBlox), PayDo (October 2026: removed by owner
+  // decision) and Plisio (October 2026: replaced by NOWPayments) are not providers any more, so
+  // nothing can be bought, paid or confirmed through them. Orders, payment events and journal
+  // entries they made before stay as they are and are read like any other provider's
+  // ("provider:plisio:…" accounts, order.provider 'xsolla' / 'paydo' / 'plisio'). An unpaid one
+  // keeps its status: see RETIRED / discontinued. Plisio's open payments are settled, refunded
+  // or returned by the owner in Admin → Finance → Plisio history (lib/plisioHistory.js).
+  // NOWPayments crypto invoices (lib/nowpayments.js): BTC and USDT ERC-20, the only crypto
+  // provider. A live provider for players only with NOWPAYMENTS_PUBLIC=1 (and then still only
+  // while Token sales are on); with NOWPAYMENTS_OWNER_TEST=1 alone it is the owner's live test and
+  // never counts as live. Business deposits (kind 'capital') are the owner's alone. Its signed
+  // notifications are only hints; every payment is confirmed through NOWPayments' authenticated
+  // API by nowpayments.sync before Tokens are added.
+  nowpayments: {
+    label: 'Crypto (NOWPayments)',
+    get live() { return require('./nowpayments').live(); },
+    enabled: () => require('./nowpayments').enabled(),
+    allowedFor: (db, user, kind) => require('./nowpayments').allowedFor(db, user, kind),
+    verify() { return { error: 'NOWPayments notifications are handled by lib/nowpayments.js' }; },
     checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
   }
 };
@@ -163,19 +166,22 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
     base = pkg.priceCents; tokens = pkg.tokens; bonus = pkg.bonusTokens || 0;
   }
   if (!provider(providerName)) return { error: 'That payment method is not available.' };
-  // Providers limited to some accounts or kinds (Plisio: business deposits are the owner's, and
+  // Providers limited to some accounts or kinds (NOWPayments: business deposits are the owner's, and
   // without public mode Tokens are the owner's live test) are refused here, on the server,
   // whatever the page showed.
   if (PROVIDERS[providerName].allowedFor && !PROVIDERS[providerName].allowedFor(db, user, kind)) return { error: 'That payment method is not available.' };
   let cryptoCoin = null;
-  if (providerName === 'plisio') {
+  if (providerName === 'nowpayments') {
     if (kind !== 'tokens' && kind !== 'capital') return { error: 'Crypto pays for Token packages only.' };
     // Tokens for players only while Token sales are on (the routes check it first; this is the
     // same rule again, on the server); the owner's live test is the one exception.
-    const plisio = require('./plisio');
-    if (kind === 'tokens' && !require('./financeAdmin').tokenSalesActive(db) && !plisio.ownerBypass(db, user)) return { error: 'Buying Tokens is not available yet. Nothing was charged.' };
-    cryptoCoin = plisio.coin(coin);
+    const np = require('./nowpayments');
+    if (kind === 'tokens' && !require('./financeAdmin').tokenSalesActive(db) && !np.ownerBypass(db, user)) return { error: 'Buying Tokens is not available yet. Nothing was charged.' };
+    cryptoCoin = np.coin(coin);
     if (!cryptoCoin) return { error: 'Choose Bitcoin (BTC) or Tether (USDT, ERC-20).' };
+    // NOWPayments' minimum for the coin, when known (the payment page checks it again).
+    const min = np.knownMinimum(cryptoCoin.id);
+    if (np.belowMinimum({ totalCents: base }, min)) return { error: np.minimumText(cryptoCoin, min) };
   }
   if (!termsVersion) return { error: 'Accept the payment terms first.' };
   if (onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
@@ -208,16 +214,16 @@ function totalOf(order) { return Number(order.totalCents || order.priceCents); }
 // payment can arrive for it. A request still being made counts as opened (lib/paymentRoutes.js
 // marks it before calling the provider). Only providers with a payment page of their own are
 // handled this way; the test provider (sandbox) is paid from the order page and never changes.
-// Historical Xsolla and PayDo orders (both were removed) are not in the list, so no cleanup ever
+// Historical Xsolla, PayDo and Plisio orders (all removed) are not in the list, so no cleanup ever
 // changes them.
-const CHECKOUT_PROVIDERS = ['plisio'];
-function checkoutOpened(o) { return !CHECKOUT_PROVIDERS.includes(o.provider) || Boolean(o.checkoutStartedAt || o.plisio?.txnId || o.providerInvoiceId); }
-// Can a retry of the same purchase go back to this order? Plisio: while its invoice can still be
-// paid (or before it exists).
+const CHECKOUT_PROVIDERS = ['nowpayments'];
+function checkoutOpened(o) { return !CHECKOUT_PROVIDERS.includes(o.provider) || Boolean(o.checkoutStartedAt || o.nowpayments?.invoiceId || o.providerInvoiceId); }
+// Can a retry of the same purchase go back to this order? NOWPayments: while its invoice may still
+// be reused (or before it exists).
 const REUSE_MS = 3600000;
 function reusable(o, nowMs = Date.now()) {
   if (!CHECKOUT_PROVIDERS.includes(o.provider)) return false;
-  if (o.provider === 'plisio') return o.plisio?.txnId ? Boolean(require('./plisio').openInvoice(o, nowMs)) : nowMs - Date.parse(o.createdAt) < REUSE_MS;
+  if (o.provider === 'nowpayments') return o.nowpayments?.invoiceId ? Boolean(require('./nowpayments').openInvoice(o, nowMs)) : nowMs - Date.parse(o.createdAt) < REUSE_MS;
   return nowMs - Date.parse(o.createdAt) < REUSE_MS;
 }
 // The player gives up on a payment ("Cancel this payment" on the order page). An order whose
@@ -227,8 +233,8 @@ function reusable(o, nowMs = Date.now()) {
 function abandonOrder(db, user, orderId, nowMs = Date.now()) {
   const o = fin(db).orders.find((x) => x.id === orderId && x.userId === user.id);
   if (!o || o.status !== 'created') return { error: 'This payment can no longer be cancelled.' };
-  // A historical Xsolla or PayDo order is never changed (both were removed; whether it was paid
-  // cannot be checked).
+  // A historical Xsolla, PayDo or Plisio order is never changed (all were removed; whether it was
+  // paid cannot be checked here).
   if (RETIRED[o.provider]) return { error: discontinued(o) };
   if (!checkoutOpened(o)) {
     setStatus(o, 'cancelled', nowMs); o.cancelReason = 'player';
@@ -272,7 +278,7 @@ function receiveWebhook(db, providerName, raw, headers, nowMs = Date.now()) {
 }
 
 // Applies one event whose authenticity is already established: a signed webhook (above) or a
-// record fetched from the provider's authenticated API (lib/plisio.js). Each provider event id
+// record fetched from the provider's authenticated API (lib/nowpayments.js). Each provider event id
 // is applied at most once; every event is kept for reconciliation.
 function applyVerified(db, providerName, ev, nowMs = Date.now()) {
   const eventId = String(ev.eventId || '');
@@ -358,7 +364,7 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     else fulfilProduct(db, order, saleId, nowMs);
   } else if (ev.type === 'settled') {
     // The settlement's fee is the order's whole fee. A part already booked out of clearing
-    // (Plisio books its commission when the payment is credited) is not booked twice.
+    // (Plisio booked its commission when the payment was credited) is not booked twice.
     const booked = Number(order.feeBookedCents || 0), extra = Math.min(Math.max(0, fee - booked), Math.max(0, totalOf(order) - booked));
     const lines = [{ account: prov + ':settled', currency: 'USD', amount: totalOf(order) - booked - extra }, { account: prov + ':clearing', currency: 'USD', amount: -(totalOf(order) - booked) }];
     if (extra) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: extra });
@@ -458,7 +464,7 @@ function reverseOrder(db, order, label, fee, nowMs) {
   let shortfall = 0, bonusTaken = 0;
   const source = order.settledAt ? 'settled' : 'clearing';
   // Before settlement, clearing holds the order total less any provider fee already booked out of
-  // it (Plisio): the payer gets the whole total back, so the fee part leaves the provider's settled
+  // it (Plisio did): the payer gets the whole total back, so the fee part leaves the provider's settled
   // money and clearing ends at zero for this order (policy review, October 2026).
   const feeOut = source === 'clearing' ? Math.min(totalOf(order), Math.max(0, Number(order.feeBookedCents || 0))) : 0;
   const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -(totalOf(order) - feeOut) }];
@@ -798,7 +804,7 @@ function integrityIssues(db) {
 }
 
 // Payment providers that were removed. Their earlier orders stay readable and are never changed.
-const RETIRED = { xsolla: 'Xsolla card checkout', paydo: 'PayDo card checkout' };
+const RETIRED = { xsolla: 'Xsolla card checkout', paydo: 'PayDo card checkout', plisio: 'Plisio crypto checkout' };
 // What a player is told about an unpaid order made with a removed provider. Whether it charged
 // them can no longer be checked here, so it never says they were not charged, and the order keeps
 // its status (it is never marked paid, failed or refunded for this).

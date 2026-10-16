@@ -15,32 +15,40 @@ const STATUS = { created: 'Waiting for payment', captured: 'Paid, clearing', set
 // stays watched (a payment already sent is still credited), but it reads as cancelled.
 const statusOf = (o) => o.status === 'captured' && o.instant ? 'Paid' : o.status === 'created' && o.abandonedAt ? 'Cancelled by you' : STATUS[o.status] || o.status;
 // "Cancel this payment": the player can start again at once (lib/payments.js abandonOrder).
-const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider === 'plisio' ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
+const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider === 'nowpayments' ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
 
-// Crypto (Plisio) invoice details: what Plisio reported (coin, network, amounts, fee,
-// confirmations). Only the server's verified record is shown; Tokens are added only when
-// lib/plisio.js has confirmed the payment with Plisio.
-const CRYPTO_STATUS = { new: 'Waiting for your payment', pending: 'Payment seen, waiting for confirmations', 'pending internal': 'Confirmed, being processed by Plisio', completed: 'Paid', mismatch: 'Paid (more than the invoice)', expired: 'Expired', cancelled: 'Cancelled (no payment)', error: 'Error at Plisio', 'cancelled duplicate': 'Cancelled' };
+// Crypto (NOWPayments) payment details: what NOWPayments reported (coin, network, amounts, status).
+// Only the server's verified record is shown; Tokens are added only when lib/nowpayments.js has
+// confirmed the payment with NOWPayments' API.
+const CRYPTO_STATUS = { waiting: 'Waiting for your payment', confirming: 'Payment seen, waiting for confirmations', confirmed: 'Confirmed on the network, being processed', sending: 'Confirmed, being forwarded', partially_paid: 'Partly paid (not enough)', finished: 'Paid', failed: 'Failed', refunded: 'Refunded to you', expired: 'Expired (no payment in time)' };
 function cryptoPanel(order) {
-  const plisio = require('./plisio');
-  const p = order.plisio || {}, k = plisio.coin(order.cryptoCoin) || {};
-  const open = order.status === 'created' && !order.abandonedAt && plisio.openInvoice(order);
-  const rows = [['Coin', k.label || order.cryptoCoin], ['Network', k.network || ''], ['Status', p.txnId ? (CRYPTO_STATUS[p.status] || p.status || 'Waiting') : 'Invoice not created yet'], ['To pay', p.invoiceTotalSum ? p.invoiceTotalSum + ' ' + (k.psys || '') : 'Shown on Plisio\'s page'], ['Received', p.received ? p.received + ' ' + (k.psys || '') : '—'], ['Plisio fee', p.fee?.status === 'ok' ? (p.fee.payer === 'none' ? 'None' : p.fee.commission + ' ' + (k.psys || '') + (p.fee.payer === 'client' ? ' · paid by you on top of the price (about ' + usd(p.fee.buyerFeeCents) + ')' : ' · paid by TokenBlox')) : p.commission ? p.commission + ' ' + (k.psys || '') : 'Shown on Plisio\'s page'], ['Confirmations', p.confirmations ?? '—'], ['Pay before', p.expiresAt ? base.localTime(p.expiresAt, 'datetime') : '—', Boolean(p.expiresAt)]];
-  // Only the time cell is markup (made here); everything else, Plisio's figures included, is escaped.
-  return `<dl class="crypto-invoice">${rows.map(([t, d, html]) => `<div><dt>${esc(t)}</dt><dd>${html ? d : esc(String(d))}</dd></div>`).join('')}</dl>
-      ${order.status === 'created' && !order.abandonedAt && !p.txnId ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to Plisio to pay in ${esc(k.label || 'crypto')}</a></p>` : ''}
-      ${open ? `<p><a class="button primary" href="${esc(open)}" rel="noopener">Open the Plisio payment page</a></p>` : ''}
-      <p class="muted">Send exactly the amount Plisio shows, on the ${esc(k.network || 'shown')} network only. A payment that is short is not accepted (the invoice expires and the money is returned by hand). Tokens are added once Plisio confirms the payment to TokenBlox, not when you return to this page.</p>
-      ${p.review ? `<p class="error">${esc('Under review: ' + p.review)}</p>` : ''}
-      ${owedText(order, k)}`;
+  const np = require('./nowpayments');
+  const n = order.nowpayments || {}, k = np.coin(order.cryptoCoin) || {};
+  const open = order.status === 'created' && !order.abandonedAt && np.openInvoice(order);
+  const pays = np.paymentsOf(order);
+  const p = pays.find((x) => x.id === n.creditedPaymentId) || pays[pays.length - 1] || {};
+  const rows = [['Coin', k.label || order.cryptoCoin], ['Network', k.network || ''], ['Status', n.invoiceId ? (p.status ? CRYPTO_STATUS[p.status] || p.status : 'Waiting for your payment') : 'Payment page not created yet'], ['To pay', p.payAmount ? p.payAmount + ' ' + (k.id || '') : 'Shown on NOWPayments\' page'], ['Received', p.actuallyPaid ? p.actuallyPaid + ' ' + (k.id || '') : '—']];
+  return `<dl class="crypto-invoice">${rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(String(d))}</dd></div>`).join('')}</dl>
+      ${order.status === 'created' && !order.abandonedAt && !n.invoiceId ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to NOWPayments to pay in ${esc(k.label || 'crypto')}</a></p>` : ''}
+      ${open ? `<p><a class="button primary" href="${esc(open)}" rel="noopener">Open the NOWPayments payment page</a></p>` : ''}
+      <p class="muted">Send exactly the amount NOWPayments shows, on the ${esc(k.network || 'shown')} network only, while its price is locked. A payment that is short is not accepted (the money is returned by hand). Tokens are added once NOWPayments confirms the payment to TokenBlox, not when you return to this page.</p>
+      ${owedText(order, k, np.owedOf(order), np.OWED_KINDS, 'received')}`;
 }
-// Crypto that Plisio received for the order but that was not added as Tokens (lib/plisio.js
-// owedBack): what the player is told. It is returned by hand, never automatically.
-function owedText(order, k) {
-  return require('./plisio').owedOf(order).filter((x) => x.status !== 'applied').map((x) => {
+// A Plisio order (Plisio was removed, October 2026): what is known about it, read only.
+function plisioPanel(order) {
+  const ph = require('./plisioHistory');
+  const p = order.plisio || {}, k = ph.coin(order.cryptoCoin) || {};
+  const rows = [['Coin', k.label || order.cryptoCoin || '—'], ['Network', k.network || '—'], ['Received', p.received ? p.received + ' ' + (k.psys || '') : '—']];
+  return `<dl class="crypto-invoice">${rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(String(d))}</dd></div>`).join('')}</dl>
+      ${owedText(order, k, ph.owedOf(order), ph.OWED_KINDS, 'received')}`;
+}
+// Crypto received for the order but not added as Tokens (owedBack): what the player is told. It
+// is returned by hand, never automatically.
+function owedText(order, k, list, kinds, verb) {
+  return list.filter((x) => x.status !== 'applied').map((x) => {
     const what = x.amount + ' ' + x.coin;
     if (x.status === 'returned') return `<p>${esc(what + ' that was not used for this order was returned to you')} (${base.localTime(x.returned.at, 'datetime')}${esc(', transaction ' + x.returned.txid)}).</p>`;
-    return `<p class="error">${esc(what + ' that Plisio received for this order was not added as Tokens (' + (require('./plisio').OWED_KINDS[x.kind] || 'not used for the order') + '). It is recorded as owed back to you and is returned by hand, not automatically: contact Support with order ' + order.id + ' and an address of your own on the ' + (x.coin === k.psys ? k.network : 'network you paid on') + ' to receive it.')}</p>`;
+    return `<p class="error">${esc(what + ' ' + verb + ' for this order was not added as Tokens (' + (kinds[x.kind] || 'not used for the order') + '). It is recorded as owed back to you and is returned by hand, not automatically: contact Support with order ' + order.id + ' and an address of your own on the ' + (x.coin === (k.id || k.psys) ? k.network : 'network you paid on') + ' to receive it.')}</p>`;
   }).join('');
 }
 
@@ -53,7 +61,7 @@ function orderPage(db, user, order, message = '') {
       <table class="sec-table order-total"><tbody><tr><td>Price</td><td>${usd(order.priceCents)}</td></tr>${order.surchargeCents ? `<tr><td>Payment fee</td><td>${usd(order.surchargeCents)}</td></tr>` : ''}${order.taxCents ? `<tr><td>Tax</td><td>${usd(order.taxCents)}</td></tr>` : ''}<tr><th>Total</th><th>${usd(order.totalCents || order.priceCents)}</th></tr></tbody></table>
       ${payments.RETIRED[order.provider] ? '' : order.status === 'created' && order.abandonedAt ? '<p>You cancelled this payment. If you had already sent money to it, it is still added to your wallet once the payment provider confirms it. You can start a new payment from the wallet at any time.</p>' : order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
       ${order.status === 'created' && payments.RETIRED[order.provider] ? `<p>${esc(payments.discontinued(order))}</p><p><a class="button secondary" href="/support">Contact Support</a></p>` : ''}
-      ${order.provider === 'plisio' ? cryptoPanel(order) : ''}
+      ${order.provider === 'nowpayments' ? cryptoPanel(order) : order.provider === 'plisio' ? plisioPanel(order) : ''}
       ${order.status === 'created' && sandboxOn && order.provider === 'testpay' ? `<div class="sandbox-pay"><p><b>Sandbox:</b> no real money moves. The test provider sends a signed payment event to TokenBlox, exactly like a real provider would.</p><form method="post" action="/wallet/orders/${esc(order.id)}/sandbox" class="fin-inline"><button class="primary" type="submit" name="action" value="pay">Pay ${usd(order.totalCents || order.priceCents)} with a test card</button><button class="secondary" type="submit" name="action" value="fail">Decline the test payment</button></form></div>` : ''}
       ${order.kind === 'tokens' && order.status === 'captured' ? `<p>${order.instant ? 'Your Tokens are in your wallet and ready to use.' : 'Your Tokens are in your wallet as "clearing" and become usable when the payment settles.'}</p>` : ''}
       ${order.kind === 'giftcard' ? (code ? `<p>Your gift card code (works once):</p><p class="fin-secret"><code>${esc(code)}</code></p>` : card ? `<p class="muted">Gift card ••••${esc(card.last4)}: ${card.disabledAt ? 'disabled' : 'already redeemed'}.</p>` : '') : ''}
@@ -64,13 +72,12 @@ function orderPage(db, user, order, message = '') {
 // The player's own purchases, newest first, with what TokenBlox knows about each payment. Opened
 // from the checkout pop-up when a payment page did not open, so the player can see whether an
 // order is still waiting for payment (or was paid) before starting another one.
-// 'xsolla' and 'paydo' stay here only to name orders made before they were removed.
-const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'Card (PayDo)', testpay: 'Test provider' };
+// 'xsolla', 'paydo' and 'plisio' stay here only to name orders made before they were removed.
+const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'Card (PayDo)', nowpayments: 'Crypto (NOWPayments)', testpay: 'Test provider' };
 function ordersPage(db, user) {
-  const plisio = require('./plisio');
   const mine = (db.finance?.orders || []).filter((o) => o.userId === user.id && ['tokens', 'giftcard', 'product'].includes(o.kind)).slice().reverse().slice(0, 25);
   const what = (o) => o.kind === 'tokens' ? money(o.tokens || 0) + ' Tokens' : o.kind === 'giftcard' ? 'Gift card' : (o.productName || 'Purchase');
-  const how = (o) => (METHOD[o.provider] || o.provider) + (o.provider === 'plisio' && o.cryptoCoin ? ' · ' + ((plisio.coin(o.cryptoCoin) || {}).psys || o.cryptoCoin) : '');
+  const how = (o) => (METHOD[o.provider] || o.provider) + (['nowpayments', 'plisio'].includes(o.provider) && o.cryptoCoin ? ' · ' + o.cryptoCoin : '');
   const rows = mine.map((o) => `<tr><td>${base.localTime(o.createdAt, 'short')}</td><td>${esc(what(o))}</td><td>${esc(how(o))}</td><td>${esc(usd(o.totalCents || o.priceCents))}</td><td>${esc(statusOf(o))}</td><td><a href="/wallet/orders/${esc(o.id)}">View</a></td></tr>`).join('');
   return base.layout({ title: 'Your orders', user, active: 'wallet', body: `<main class="app-shell wallet-shell"><section class="page-head"><div><div class="eyebrow">WALLET</div><h1>Your orders</h1><p class="muted">"Waiting for payment" means the payment provider has not confirmed a payment for that order yet. If you paid and it still says so, wait a few minutes before trying again, or contact Support with the order.</p></div></section>
     <section class="panel"><div class="panel-body">${rows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Started</th><th>What</th><th>Method</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">You have not started any purchases yet.</p>'}

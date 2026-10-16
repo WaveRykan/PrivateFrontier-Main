@@ -3530,11 +3530,12 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
-  // Real balances against the books (lib/holdings.js): Plisio and the payout wallets, read only when
+  // Real balances against the books (lib/holdings.js): the payout wallets, read only when
   // set up, at most every 10 minutes. Never sends money.
   require('./lib/holdings').check(loadDb, saveDb).catch((err) => console.error('[holdings]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]').replace(/api_key=[^&\s]+/g, 'api_key=…')));
-  // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
-  require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
+  // NOWPayments: confirms crypto payments through NOWPayments' API and their payout transactions on
+  // the blockchain (lib/nowpayments.js); never sends money.
+  require('./lib/nowpayments').sync(loadDb, saveDb).catch((err) => console.error('[nowpayments]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).
   require('./lib/kinguin').sync(loadDb, saveDb).catch((err) => console.error('[kinguin]', err));
   // Roblox game identity (Admin → Platform → Games): confirm Universe and Place IDs with Roblox.

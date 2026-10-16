@@ -69,6 +69,9 @@ function configured() {
   return urlOk(a) && urlOk(b) && a !== b && fromAddresses().length > 0 && priceSources().length >= 2;
 }
 function enabled() { return on(process.env.PAYOUTS_MANUAL_BTC) && configured(); }
+// Both Bitcoin APIs are set (valid and different): enough to read transactions and balances
+// (lib/nowpayments.js settlement proof, lib/holdings.js), without the payout wallet.
+function apisReady() { const [a, b] = apiUrls(); return urlOk(a) && urlOk(b) && a !== b; }
 function setupProblem() {
   const [a, b] = apiUrls();
   if (!urlOk(a)) return 'BTC_API_URL is not set to an https Bitcoin mainnet API (Esplora, for example https://mempool.space/api).';
@@ -236,4 +239,4 @@ function exactAmountTo(histories, playerAddress, satsList, sinceMs) {
   return [...seen.values()];
 }
 
-module.exports = { confirmedSats, unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };
+module.exports = { apisReady, confirmedSats, unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };
