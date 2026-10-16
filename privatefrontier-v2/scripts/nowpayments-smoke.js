@@ -36,6 +36,11 @@
 //      owed back in the coin really paid.
 //  14. Holdings read the Solana wallet (SOL at the lower price, USDC and USDT of their mints) and
 //      leave out money owed back.
+//  15. Partly paid, then finished (review finding): the amount first owed back is closed when the
+//      payment completes and is credited, follows what arrived meanwhile, is never owed twice, and
+//      a payment whose money was already returned is never credited.
+//  16. Fee paid by the buyer on the payment itself (review finding): NOWPayments' answer saying
+//      otherwise, or an amount asked that is not above the price, alerts the owner.
 //
 //   node scripts/nowpayments-smoke.js
 const crypto = require('crypto');
@@ -234,7 +239,13 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     eq([good.record.coin, good.record.payCurrency, sent.price_amount, sent.price_currency, sent.order_description], ['BTC', 'btc', 25, 'usd', 'TokenBlox business deposit ' + r.order.id], 'a deposit invoice in Bitcoin for exactly $25');
     eq([sent.is_fee_paid_by_user, sent.is_fixed_rate, good.record.feePaidByUser], [true, true, true], 'the buyer pays every fee (fee paid by user, which is always fixed rate)');
     eq(np.units(good.record.estimate?.amount), np.units(help.quoteText(2500, 'btc').price), 'the price in Bitcoin without fees (NOWPayments\' estimate) is kept with the invoice');
-    ok(/fees paid by the buyer/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: false })).error || ''), 'an invoice NOWPayments made without "fee paid by user" is refused');
+    ok(/did not confirm that the buyer pays the fees .*false.*Nothing was charged/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: false })).error || ''), 'an invoice NOWPayments made without "fee paid by user" is refused');
+    // Review finding: NOWPayments' own example answer leaves the field out. Missing is not "true".
+    ok(/did not confirm that the buyer pays the fees .*missing/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123' })).error || ''), 'an answer without is_fee_paid_by_user is refused (never assumed)');
+    for (const v of [null, 'false', 0, 1, 'yes', {}]) ok(/did not confirm that the buyer pays the fees/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: v })).error || ''), 'is_fee_paid_by_user ' + JSON.stringify(v) + ' is refused');
+    ok((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: 'True', is_fixed_rate: 'True' })).record?.feePaidByUser === true, 'NOWPayments\' "True" spelling counts as true');
+    ok(/fixed rate/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: true, is_fixed_rate: false })).error || ''), 'an invoice without the fixed rate is refused');
+    eq(api.invoices.get(good.record.invoiceId).is_fee_paid_by_user, true, 'and TokenBlox asks for it on every invoice');
     const noEstimate = await np.createInvoice(r.order, U(db, OWNER), { fetchImpl: async (url, o2) => (String(url).includes('/estimate') ? { status: 500, text: async () => '{}' } : api.fetchImpl(url, o2)) });
     ok(noEstimate.record && noEstimate.record.estimate === null, 'without NOWPayments\' estimate the invoice is still made (the price check then goes to the owner)');
     api.min.usdterc20 = 15.004;
@@ -563,6 +574,37 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     process.env.SOL_RPC_URL = rpc.env.SOL_RPC_URL;
     ok(!np.sameHash(np.coin('SOL'), devSig, devSig.toLowerCase()) && np.sameHash(np.coin('BTC'), 'AB'.repeat(32), 'ab'.repeat(32)), 'Solana signatures are compared exactly (case matters); hex hashes are not');
 
+    // Review finding: money that only moves between the wallet's own accounts is not income. A raw
+    // transaction as Helius shows it: the wallet (fee payer), its token accounts A and B, and C.
+    {
+      const tb = (i, owner, amount, mint = USDC) => ({ accountIndex: i, mint, owner, programId: sol.TOKEN_PROGRAM, uiTokenAmount: { amount: String(amount), decimals: 6 } });
+      const raw = (sig, { keys, pre, post, preTok, postTok }) => ({ slot: 300000000, blockTime: Math.floor(Date.now() / 1000), meta: { err: null, fee: 5000, preBalances: pre, postBalances: post, preTokenBalances: preTok, postTokenBalances: postTok }, transaction: { signatures: [sig], message: { accountKeys: keys.map((k, i) => ({ pubkey: k, signer: i === 0, writable: true })) } }, version: 0 });
+      const A = solHelp.offCurveAddress(), B = solHelp.offCurveAddress(), C = solHelp.offCurveAddress(), other = solHelp.walletAddress(), RENT = 2039280;
+      // 10 USDC from A to B (both the wallet's), then A is closed: A is in preTokenBalances only, and
+      // its rent goes back to the wallet.
+      const moveSig = help.solSignature();
+      const move = raw(moveSig, { keys: [NP_SOL, A, B], pre: [1000000000, RENT, RENT], post: [1000000000 + RENT - 5000, 0, RENT], preTok: [tb(1, NP_SOL, 10000000), tb(2, NP_SOL, 0)], postTok: [tb(2, NP_SOL, 10000000)] });
+      rpc.put(moveSig, move);
+      eq([solCheck.received(move, NP_SOL, USDC), solCheck.received(move, NP_SOL, null)], [0n, -5000n], 'A to B inside the wallet with A closed: no USDC received (net 0), and the returned rent is not SOL received (net minus the fee)');
+      r = await prove(moveSig, 'USDC_SOL');
+      ok(r.state === 'rejected' && /pays nothing in USDC/.test(r.reason), 'so it never proves a USDC payout');
+      eq((await prove(moveSig, 'SOL')).state, 'rejected', 'nor a SOL payout');
+      // The same move plus 7 USDC really arriving from someone else's account C.
+      const mixSig = help.solSignature();
+      const mix = raw(mixSig, { keys: [NP_SOL, A, B, C, other], pre: [1000000000, RENT, RENT, RENT, 50000000], post: [1000000000 + RENT - 5000, 0, RENT, RENT, 50000000], preTok: [tb(1, NP_SOL, 10000000), tb(2, NP_SOL, 0), tb(3, other, 100000000)], postTok: [tb(2, NP_SOL, 17000000), tb(3, other, 93000000)] });
+      rpc.put(mixSig, mix);
+      r = await prove(mixSig, 'USDC_SOL');
+      eq([r.state, r.units], ['verified', np.units('7')], 'with 7 USDC arriving from outside as well, exactly the 7 count (not the 17 now in B)');
+      // An account that leaves the wallet (its owner changes) is money going out.
+      const away = raw(help.solSignature(), { keys: [NP_SOL, A], pre: [1000000000, RENT], post: [1000000000 - 5000, RENT], preTok: [tb(1, NP_SOL, 10000000)], postTok: [tb(1, other, 10000000)] });
+      eq(solCheck.received(away, NP_SOL, USDC), -10000000n, 'a token account handed to another owner counts as going out');
+      // Other tokens of the wallet (USDT moving) never change the USDC figure.
+      const usdtMove = raw(help.solSignature(), { keys: [NP_SOL, A, B], pre: [1000000000, RENT, RENT], post: [1000000000 - 5000, RENT, RENT], preTok: [tb(1, NP_SOL, 0, USDT)], postTok: [tb(1, NP_SOL, 9000000, USDT)] });
+      eq([solCheck.received(usdtMove, NP_SOL, USDC), solCheck.received(usdtMove, NP_SOL, USDT)], [0n, 9000000n], 'each mint is counted on its own');
+      const broken = raw(help.solSignature(), { keys: [NP_SOL, A], pre: [1, 1], post: [1, 1], preTok: [{ ...tb(1, NP_SOL, 1), uiTokenAmount: {} }], postTok: [] });
+      eq(solCheck.received(broken, NP_SOL, USDC), null, 'an unreadable closed-account balance makes the answer incomplete (never a guess)');
+    }
+
     // Through the job: a payout in the wrong token is set aside; Helius down leaves it unsettled.
     const db = world();
     const sync = (mins) => np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:4') ? rpc.fetchImpl(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + mins * 60000 });
@@ -622,6 +664,90 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     h = await holdings.check(() => db, () => {}, { fetchImpl: rpc.fetchImpl, nowMs: Date.now() + 22 * 60000 });
     ok(!h.sources[0].ok && !String(h.sources[0].error).includes('api-key'), 'Helius down: not read, and its address is never shown: ' + h.sources[0].error);
     for (const v of Object.keys(rpc.env)) delete process.env[v];
+  }
+
+  // ---------------- 15. partly paid, then finished ----------------
+  {
+    const db = world();
+    const later = ((t) => () => (t += 3 * 60000))(Date.now());
+    const run = () => np.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs: later() });
+    const q = help.quoteText(1299, 'usdterc20');
+    const tokens = () => { const b = finance.poolBalances(db, ALPHA.id); return b.funded + b.funded_pending; };
+    const open = (o) => np.owedOf(o).filter((x) => x.status === 'open');
+    // Partly paid: owed back at once, and still watched.
+    const o = await order(db, api, 'USDT');
+    const rec = api.pay(o, { status: 'partially_paid', paid: '5' });
+    ipn(db, rec);
+    await run();
+    const p = np.paymentsOf(o)[0];
+    eq([o.status, open(o).map((x) => [x.kind, x.amount]), Boolean(p.done)], ['created', [['partial', '5']], false], 'partly paid: no Tokens, 5 USDT owed back, and the payment is still watched');
+    // More arrives, still short: the same entry follows it (never a second one).
+    Object.assign(rec, { actually_paid: 9, updated_at: new Date(Date.now() + 1000).toISOString() });
+    ipn(db, rec);
+    await run();
+    eq([o.status, np.owedOf(o).map((x) => [x.kind, x.amount, x.status])], ['created', [['partial', '9', 'open']]], 'more arrives: one open entry, now 9 USDT');
+    eq(np.owedCoin(db, 'USDT'), np.units('9'), 'owed back counts 9 USDT once');
+    // NOWPayments moves it to finished (the rest arrived).
+    Object.assign(rec, { payment_status: 'finished', actually_paid: Number(q.total), outcome_amount: Number(q.price), payout_hash: '0x' + crypto.randomBytes(32).toString('hex'), updated_at: new Date(Date.now() + 2000).toISOString() });
+    ipn(db, rec);
+    await run();
+    eq([o.status, tokens(), o.nowpayments.creditedPaymentId], ['captured', 1000, String(rec.payment_id)], 'finished: exactly the order\'s 10 Tokens');
+    eq(np.owedOf(o).map((x) => [x.kind, x.status]), [['partial', 'applied']], 'the amount owed back is closed as used for the order, not left owed');
+    ok(np.owedOf(o)[0].applied?.reason && db.auditLog.some((a) => a.action === 'finance_nowpayments_owed_applied' && a.targetId === o.id), 'with its reason, audited');
+    eq([np.owedCoin(db, 'USDT'), np.view(db).owedOpen.length], [0n, 0], 'nothing is owed back any more, so the reserve reading takes nothing out for it');
+    const page = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o));
+    ok(!/owed back to you/.test(page), 'the player is no longer told money is owed back');
+    ok(/Not owed: the payment completed and was credited/.test(String(require('../lib/financehtml').financePage(db, U(db, OWNER), { mfaAt: new Date().toISOString() }, ''))), 'Admin → Finance shows it as not owed');
+    ok(/already applied/.test(np.recordOwedReturned(db, U(db, OWNER), o.id, np.owedOf(o)[0].id, '0x' + 'ab'.repeat(32), 'Sent it back by hand from the wallet').error || ''), 'and it cannot be recorded as returned');
+    await run(); await run();
+    eq([tokens(), db.finance.paymentEvents.filter((e) => e.eventId === 'nowpayments:' + rec.payment_id + ':paid').length, np.owedOf(o).length], [1000, 1, 1], 'more runs change nothing');
+    // Partly paid, then finished but still short: one open entry with what arrived, no Tokens.
+    const o2 = await order(db, api, 'USDT');
+    const rec2 = api.pay(o2, { status: 'partially_paid', paid: '6' });
+    ipn(db, rec2); await run();
+    Object.assign(rec2, { payment_status: 'finished', actually_paid: 12, outcome_amount: 10, updated_at: new Date(Date.now() + 1000).toISOString() });
+    ipn(db, rec2); await run();
+    eq([o2.status, np.owedOf(o2).filter((x) => x.status === 'open').map((x) => [x.kind, x.amount])], ['created', [['partial', '12']]], 'finished but short: not credited, one open entry of 12 USDT');
+    // Partly paid, then expired: what arrived stays owed once.
+    const o3 = await order(db, api, 'USDT');
+    const rec3 = api.pay(o3, { status: 'partially_paid', paid: '4' });
+    ipn(db, rec3); await run();
+    Object.assign(rec3, { payment_status: 'expired', updated_at: new Date(Date.now() + 1000).toISOString() });
+    ipn(db, rec3); await run();
+    eq([o3.status === 'captured', np.owedOf(o3).map((x) => [x.kind, x.amount, x.status]), Boolean(np.paymentsOf(o3)[0].done)], [false, [['partial', '4', 'open']], true], 'expired after a part: 4 USDT owed back once; the payment is finished with');
+    // Partly paid, the owner returned it, then NOWPayments says finished: never credited.
+    const o4 = await order(db, api, 'USDT');
+    const rec4 = api.pay(o4, { status: 'partially_paid', paid: '5' });
+    ipn(db, rec4); await run();
+    ok(np.recordOwedReturned(db, U(db, OWNER), o4.id, np.owedOf(o4)[0].id, '0x' + 'cd'.repeat(32), 'Returned the 5 USDT to the payer by hand').ok, 'the owner returns the part by hand');
+    Object.assign(rec4, { payment_status: 'finished', actually_paid: Number(q.total), outcome_amount: Number(q.price), payout_hash: '0x' + crypto.randomBytes(32).toString('hex'), updated_at: new Date(Date.now() + 1000).toISOString() });
+    ipn(db, rec4); await run();
+    ok(o4.status === 'created' && /already returned/.test(np.paymentsOf(o4)[0].review || ''), 'then finished: not credited (that money went back), the owner is told');
+    eq(tokens(), 1000, 'Tokens: only the one completed order');
+    eq(journal.verify(db), [], 'the books balance');
+  }
+
+  // ---------------- 16. fee paid by the buyer, on the payment ----------------
+  {
+    const db = world();
+    const later = ((t) => () => (t += 3 * 60000))(Date.now());
+    const run = () => np.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs: later() });
+    const flags = () => (db.finance.riskFlags || []).filter((f) => f.type === 'nowpayments_fee_not_on_top');
+    const o = await order(db, api, 'USDT');
+    ipn(db, api.pay(o, {}));
+    await run();
+    eq([o.status, o.nowpayments.feeOnTop, flags().length], ['captured', true, 0], 'fees on top of the price: nothing to report');
+    const q = help.quoteText(1299, 'usdterc20');
+    const o2 = await order(db, api, 'USDT');
+    const rec2 = api.pay(o2, {});
+    Object.assign(rec2, { pay_amount: Number(q.price), actually_paid: Number(q.price), outcome_amount: Number(q.price) });
+    ipn(db, rec2); await run();
+    ok(o2.nowpayments.feeOnTop === false && flags().some((f) => f.detail.includes(o2.id) && /not more than the price/.test(f.detail)), 'an amount asked that is only the price (no fees on top): the owner is alerted');
+    const o3 = await order(db, api, 'USDT');
+    const rec3 = api.pay(o3, {});
+    rec3.is_fee_paid_by_user = false;
+    ipn(db, rec3); await run();
+    ok(o3.nowpayments.feeOnTop === false && flags().some((f) => f.detail.includes(o3.id) && /without fees paid by the buyer/.test(f.detail)), 'NOWPayments saying the payment ran without fees paid by the buyer: the owner is alerted');
   }
 
   eq(finance.poolIssues(world()), [], 'pools fine');

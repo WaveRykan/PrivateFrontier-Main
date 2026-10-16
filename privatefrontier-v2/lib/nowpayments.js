@@ -236,6 +236,8 @@ async function call(method, pathname, { query = null, body = null, fetchImpl = g
 const apiError = (r) => { const key = config().apiKey; let t = String(r?.json?.message || r?.json?.code || ('HTTP ' + r?.status)); if (key) t = t.split(key).join('…'); return t.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200); };
 
 function ipnUrl() { return config().publicUrl + '/api/payments/webhook/nowpayments'; }
+// NOWPayments writes booleans as true or "True"/"true" depending on the endpoint.
+const isTrue = (v) => v === true || /^true$/i.test(String(v ?? ''));
 // The invoice for an order: the order's exact USD total, payable only in the chosen coin at a
 // fixed rate (the coin amount is locked, so a price move never makes the buyer underpay), with
 // every fee paid by the buyer (owner decision, October 2026: customers always pay all crypto
@@ -276,7 +278,11 @@ async function createInvoice(order, user, opts = {}) {
   if (d.order_id !== undefined && d.order_id !== null && String(d.order_id) !== order.id) return { error: 'NOWPayments answered for another order.' };
   if (d.pay_currency && String(d.pay_currency).toLowerCase() !== k.code) return { error: 'NOWPayments answered with another coin.' };
   const nowMs = opts.nowMs || Date.now();
-  if (d.is_fee_paid_by_user === false || d.is_fixed_rate === false) return { error: 'NOWPayments did not accept fees paid by the buyer at a fixed rate.' };
+  // The buyer must pay every fee. NOWPayments documents is_fee_paid_by_user (and is_fixed_rate) as
+  // fields of this answer, but its own example leaves them out: so the setting counts only when the
+  // answer says true. Missing, false or anything else is refused before the buyer sees a payment page.
+  if (!isTrue(d.is_fee_paid_by_user)) return { error: 'NOWPayments did not confirm that the buyer pays the fees for this invoice (is_fee_paid_by_user ' + (d.is_fee_paid_by_user === undefined ? 'missing' : JSON.stringify(d.is_fee_paid_by_user).slice(0, 20)) + '), so it was not used. Nothing was charged.' };
+  if (d.is_fixed_rate !== undefined && !isTrue(d.is_fixed_rate)) return { error: 'NOWPayments did not keep the fixed rate for this invoice, so it was not used. Nothing was charged.' };
   const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, feePaidByUser: true, createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
   // The price in the coin without any fee (NOWPayments' estimate, GET /v1/estimate): shown to the
   // buyer before paying, and what TokenBlox must receive once the buyer has paid the fees.
@@ -398,16 +404,37 @@ function receiveIpn(db, raw, headers, ip) {
 // as owed back to the payer until the owner records that it was returned from the wallet.
 const OWED_KINDS = { overpaid: 'paid more than the price', partial: 'only part of the price was paid', late: 'paid after the order had ended', extra: 'paid again after the order was paid', repeat: 'sent again to the same payment address', review: 'paid, but it could not be confirmed for the order' };
 function owedOf(order) { return Array.isArray(order?.nowpayments?.owedBack) ? order.nowpayments.owedBack : []; }
+// One open amount per payment and reason: a later answer about the same payment (more arrived, or
+// its status changed) updates it or replaces it, so the same money is never owed back twice.
 function recordOwed(db, order, { paymentId, coin: c, amount, kind, nowMs = Date.now() }) {
   const got = units(amount);
   if (got === null || got <= 0n || !order.nowpayments) return null;
-  // Once per payment: a repeated check records nothing.
-  if (owedOf(order).some((x) => x.paymentId === paymentId && x.kind === kind)) return null;
+  const at = new Date(nowMs).toISOString();
+  const same = owedOf(order).find((x) => x.paymentId === paymentId && x.kind === kind && x.status !== 'replaced');
+  if (same) {
+    // A repeated check records nothing new; an open amount follows what really arrived.
+    if (same.status === 'open' && units(same.amount) !== got) {
+      const before = same.amount;
+      same.amount = unitsText(got); same.updatedAt = at;
+      require('./store').audit(db, { action: 'finance_nowpayments_owed_updated', targetType: 'order', targetId: order.id, before: { owedId: same.id, amount: before }, after: { owedId: same.id, amount: same.amount, kind } });
+    }
+    return null;
+  }
+  // The same payment's earlier open amount (another reason) is replaced by this one.
+  for (const x of owedOf(order)) if (x.paymentId === String(paymentId) && x.status === 'open' && x.kind !== 'overpaid') settleOwed(db, order, x, 'replaced', 'Replaced by a later answer about the same payment (' + kind + ').', nowMs);
   const entry = { id: require('./store').id('owe'), paymentId: String(paymentId), coin: String(c || order.cryptoCoin || '').toUpperCase().slice(0, 20), amount: unitsText(got), kind, status: 'open', recordedAt: new Date(nowMs).toISOString() };
   order.nowpayments.owedBack = [...owedOf(order), entry];
   require('./store').audit(db, { action: 'finance_nowpayments_owed_recorded', targetType: 'order', targetId: order.id, after: { owedId: entry.id, paymentId: entry.paymentId, coin: entry.coin, amount: entry.amount, kind } });
   require('./store').notify(db, order.userId, 'wallet', 'Crypto payment not added', entry.amount + ' ' + entry.coin + ' received for order ' + order.id + ' was not added as Tokens. It is owed back to you and returned by hand: open the order to see how.', '/wallet/orders/' + order.id);
   return entry;
+}
+// Closes an open amount without a return: 'applied' (the payment completed and was credited to
+// the order, so nothing is owed) or 'replaced' (a later answer about the same payment).
+function settleOwed(db, order, x, status, reason, nowMs = Date.now()) {
+  if (x.status !== 'open') return;
+  x.status = status;
+  x[status] = { at: new Date(nowMs).toISOString(), reason };
+  require('./store').audit(db, { action: 'finance_nowpayments_owed_' + status, targetType: 'order', targetId: order.id, before: { owedId: x.id, status: 'open' }, after: { owedId: x.id, status, amount: x.amount, coin: x.coin, kind: x.kind } });
 }
 
 // ---------------- deciding what NOWPayments' answer means ----------------
@@ -619,7 +646,9 @@ function applyAnswer(db, payments, a, nowMs) {
   }
   const d = decide(order, a.pid, api);
   if (d.wait) return 0;
-  p.done = at;
+  // Partly paid is not final: NOWPayments can still move the payment to finished (the rest
+  // arrived), so it stays watched (until it is 7 days old) and its owed-back amount follows it.
+  if (d.partial) delete p.done; else p.done = at;
   const flagOnce = (type, text) => { if (p.flagged !== text) { p.flagged = text; flagOwner(db, order, type, 'Order ' + order.id + ' (payment ' + a.pid + '): ' + text); } };
   if (d.review) {
     p.review = d.review;
@@ -654,6 +683,8 @@ function applyAnswer(db, payments, a, nowMs) {
     return 0;
   }
   n.creditedPaymentId = a.pid;
+  // The money owed back while this payment was only partly paid is now used for the order.
+  for (const x of owedOf(order)) if (x.paymentId === a.pid && x.kind === 'partial') settleOwed(db, order, x, 'applied', 'The payment was completed and credited to the order.', nowMs);
   n.forwarded = decimalText(api.outcome_amount);
   if (api.payout_hash) n.payoutHash = String(api.payout_hash).slice(0, 100);
   else delete p.done;
@@ -661,6 +692,11 @@ function applyAnswer(db, payments, a, nowMs) {
   // TokenBlox's cost (nothing when NOWPayments forwarded the full price): a problem with it never
   // undoes the credit; the owner is told, and a shortfall is booked openly with the settlement.
   n.fee = { ...feeOf(order, api), at: new Date(nowMs).toISOString() };
+  // Fee paid by the buyer, checked again on the payment itself: NOWPayments' answer (when it names
+  // the setting) and the amount asked, which must be more than the price in the coin.
+  const feeFlag = api.is_fee_paid_by_user !== undefined && api.is_fee_paid_by_user !== null && !isTrue(api.is_fee_paid_by_user) ? 'NOWPayments reports this payment without fees paid by the buyer (is_fee_paid_by_user ' + String(api.is_fee_paid_by_user).slice(0, 10) + ').' : n.fee.status === 'ok' && n.fee.buyerFee === '0' ? 'the amount asked (' + n.fee.asked + ' ' + k.code + ') is not more than the price in the coin (' + n.fee.price + '): the fees were not added on top.' : '';
+  n.feeOnTop = !feeFlag;
+  if (feeFlag) flagOwner(db, order, 'nowpayments_fee_not_on_top', 'Order ' + order.id + ': ' + feeFlag + ' Check the invoice settings in NOWPayments.');
   if (n.fee.status !== 'ok') flagOwner(db, order, 'nowpayments_fee_unknown', 'Order ' + order.id + ': ' + n.fee.reason + ' The payment settles once you record TokenBlox\'s cost for it in Admin → Finance → NOWPayments.');
   else if (n.fee.shortfallCents > 0) flagOwner(db, order, 'nowpayments_fee_shortfall', 'Order ' + order.id + ': the buyer paid ' + n.fee.asked + ' ' + k.code + ' (price plus fees), but NOWPayments forwarded ' + n.fee.forwarded + ' ' + k.code + ', ' + n.fee.shortfall + ' ' + k.code + ' less than the price (' + n.fee.price + '). The difference, about $' + usdText(n.fee.shortfallCents) + ', is booked as a provider fee when the payment settles. Ask NOWPayments about it.');
   if (d.overpaid > 0n) {

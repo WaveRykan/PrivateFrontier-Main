@@ -25,6 +25,8 @@ function solanaRpc({ base = 'http://127.0.0.1:3' } = {}) {
     if (!mint) { meta.postBalances[1] += Number(amount); meta.postBalances[0] -= Number(amount); }
     else {
       keys.push({ pubkey: offCurveAddress(), signer: false, writable: true }, { pubkey: offCurveAddress(), signer: false, writable: true });
+      // Every account has a lamport balance (token accounts hold their rent, unchanged here).
+      meta.preBalances.push(2039280, 2039280); meta.postBalances.push(2039280, 2039280);
       const bal = (i, o, a) => ({ accountIndex: i, mint, owner: o, programId, uiTokenAmount: { amount: String(a), decimals: 6, uiAmountString: String(a) } });
       meta.preTokenBalances = [bal(2, from, 900000000), bal(3, owner || to, 5000000)];
       meta.postTokenBalances = [bal(2, from, 900000000 - Number(amount)), bal(3, owner || to, 5000000 + Number(amount))];

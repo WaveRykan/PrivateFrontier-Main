@@ -85,7 +85,7 @@ NOWPayments' notification requests must not be challenged. Add a rule that skips
    - `pay_currency` `btc`, `usdterc20`, `sol`, `usdcsol` or `usdtsol` (the buyer cannot switch coin or network);
    - `order_id`: the order id;
    - `is_fixed_rate: true`: the coin amount is locked for about 10 minutes, so a price move never makes the buyer underpay;
-   - `is_fee_paid_by_user: true` (owner decision, October 2026: customers always pay every crypto payment fee): NOWPayments adds its service fee (1.5% for these payments) and the network fees to the amount the buyer sends, so the price itself is meant to reach TokenBlox. Fee paid by user always uses a fixed rate. TokenBlox refuses an invoice NOWPayments made without it.
+   - `is_fee_paid_by_user: true` (owner decision, October 2026: customers always pay every crypto payment fee): NOWPayments adds its service fee (1.5% for these payments) and the network fees to the amount the buyer sends, so the price itself is meant to reach TokenBlox. Fee paid by user always uses a fixed rate. The invoice is used only when NOWPayments' answer says `is_fee_paid_by_user` is true: false, missing (NOWPayments' own example answer leaves it out) or anything else is refused before the buyer sees a payment page, and nothing is charged. Each payment is checked again: if NOWPayments' payment answer says the fee was not paid by the buyer, or the amount asked is not above the price in the coin, the owner is alerted (`nowpayments_fee_not_on_top`).
    - Before NOWPayments' page opens, the order page shows the price, its value in the coin (NOWPayments' estimate without fees, `GET /v1/estimate`, kept with the invoice), that NOWPayments' fee and the network fees come on top, and exactly how many Tokens the buyer gets; "Continue to NOWPayments" opens the invoice. NOWPayments' page shows the exact total before the buyer sends; once the payment exists the order page shows the total and the fees in it.
    - the notification address and the order page as the return addresses.
 3. **The minimum.** NOWPayments' minimum for the coin (`GET /v1/min-amount`) is checked first. A package below it is refused with a message ("choose the other coin or a bigger package"); nothing is charged.
@@ -107,7 +107,7 @@ NOWPayments' notification requests must not be challenged. Add a rule that skips
 | `finished`, underpaid / repeated deposit / other coin, price, order or invoice | No Tokens; owner alerted; the money is recorded as **owed back** to the payer |
 | `finished`, more than asked | Credits the order's Tokens; the extra is owed back |
 | `finished`, a second payment for a paid order | Owed back, never a second credit |
-| `partially_paid` | No Tokens; owed back; owner alerted |
+| `partially_paid` | No Tokens; owed back; owner alerted. The payment stays watched for 7 days: if NOWPayments later reports it `finished` with the full amount, the order is credited once and the amount owed back is closed as used for the order (`applied`); if more arrives but it stays short, the same entry follows what arrived (one open amount per payment, never two) |
 | `expired`, `failed` | Nothing credited; the order ends as failed a day after its invoice was made, once no payment is under way. A payment NOWPayments confirms later is still checked and credited once. |
 | `refunded` after a credit | Owner alerted; the owner records the refund (section 4) |
 | Unfinished after 7 days | Owner alerted once; no longer asked about |
@@ -122,7 +122,7 @@ With custody off, `finished` means NOWPayments forwarded the money to the payout
 **Solana (`lib/solCheck.js`, its own code, nothing shared with the Ethereum or Bitcoin checks), on Helius alone.** A payout counts only when Helius reports:
 - that the endpoint is Solana mainnet (genesis hash; a devnet endpoint would show free test SOL);
 - the transaction at commitment `finalized` (`getTransaction`, `jsonParsed`) with no error, carrying the expected signature, and the same finality, slot and no error from `getSignatureStatuses`;
-- SOL: TokenBlox's wallet account's lamport balance went up; USDC / USDT: token balances owned by TokenBlox's wallet, of exactly that coin's mint, under the SPL Token program, went up (a look-alike token, another mint, Token-2022, another owner never count; USDT sent where USDC was ordered never counts);
+- the wallet's net change across all its accounts went up: USDC / USDT: the sum of its token balances of exactly that coin's mint under the SPL Token program after the transaction, less the same sum before it (an account closed in the transaction counts as gone, so moving tokens between the wallet's own accounts is zero; a look-alike token, another mint, Token-2022, another owner never count; USDT sent where USDC was ordered never counts); SOL: the wallet account's lamports plus those of every token account it owns (so rent returned by closing its own token account is not income);
 - the amount is at least what NOWPayments reported forwarding for every order that names the transaction;
 - the block time is not older than the order.
 

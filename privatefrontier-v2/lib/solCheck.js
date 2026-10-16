@@ -54,29 +54,45 @@ async function requireMainnet(url, fetchImpl) {
   mainnetSeen.set(url, true);
 }
 const keyOf = (k) => (typeof k === 'string' ? k : k?.pubkey || '');
-// What one transaction moved into `address`: SOL (mint null) in lamports, or a token in its base
-// units (only balances owned by `address`, of exactly `mint`, under the SPL Token program).
+// What one transaction moved into `address`, net: SOL (mint null) in lamports, or a token in its
+// base units. Every account of the wallet counts, before and after, so money that only moves
+// between the wallet's own accounts is never income:
+//   - a token: the sum of the wallet's balances of exactly `mint` under the SPL Token program
+//     after the transaction, less the same sum before it. An account in preTokenBalances that is
+//     missing afterwards (closed in the transaction) counts as gone, so moving tokens from one of
+//     the wallet's accounts to another and closing the first is zero, not the amount moved.
+//   - SOL: the wallet account's lamports plus the lamports of every token account the wallet owns
+//     (before or after), so the rent a closed token account returns to the wallet is zero too.
+// Returns null when an answer is incomplete.
 function received(tx, address, mint) {
   const meta = tx?.meta, keys = tx?.transaction?.message?.accountKeys || [];
   if (!meta) return null;
+  const tokenLists = [meta.preTokenBalances || [], meta.postTokenBalances || []];
   if (!mint) {
-    const i = keys.findIndex((k) => keyOf(k) === address);
-    if (i < 0) return 0n;
-    const pre = meta.preBalances?.[i], post = meta.postBalances?.[i];
-    if (!Number.isSafeInteger(pre) || !Number.isSafeInteger(post)) return null;
-    return BigInt(post) - BigInt(pre);
+    const accounts = new Set();
+    const own = keys.findIndex((k) => keyOf(k) === address);
+    if (own >= 0) accounts.add(own);
+    for (const list of tokenLists) for (const b of list) if (b.owner === address) accounts.add(b.accountIndex);
+    let total = 0n;
+    for (const i of accounts) {
+      const pre = meta.preBalances?.[i], post = meta.postBalances?.[i];
+      if (!Number.isSafeInteger(i) || !Number.isSafeInteger(pre) || !Number.isSafeInteger(post)) return null;
+      total += BigInt(post) - BigInt(pre);
+    }
+    return total;
   }
-  const pick = (list) => (list || []).filter((b) => b.owner === address && b.mint === mint && (!b.programId || b.programId === sol.TOKEN_PROGRAM));
-  const amount = (b) => (/^\d+$/.test(String(b?.uiTokenAmount?.amount ?? '')) ? BigInt(b.uiTokenAmount.amount) : null);
-  let total = 0n;
-  const pre = pick(meta.preTokenBalances);
-  for (const b of pick(meta.postTokenBalances)) {
-    const after = amount(b), before = pre.find((x) => x.accountIndex === b.accountIndex);
-    const was = before ? amount(before) : 0n;
-    if (after === null || was === null) return null;
-    total += after - was;
-  }
-  return total;
+  const sum = (list) => {
+    let total = 0n;
+    for (const b of list) {
+      if (b.owner !== address || b.mint !== mint || (b.programId && b.programId !== sol.TOKEN_PROGRAM)) continue;
+      const amount = String(b?.uiTokenAmount?.amount ?? '');
+      if (!/^\d+$/.test(amount)) return null;
+      total += BigInt(amount);
+    }
+    return total;
+  };
+  const before = sum(tokenLists[0]), after = sum(tokenLists[1]);
+  return before === null || after === null ? null : after - before;
 }
 // The proof for one payout transaction. Returns { state: verified | pending | rejected | error,
 // reason, units (18 decimals) }. Throws (the caller records "error") when Helius cannot be read.

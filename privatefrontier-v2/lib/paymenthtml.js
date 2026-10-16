@@ -62,7 +62,7 @@ function plisioPanel(order) {
 // Crypto received for the order but not added as Tokens (owedBack): what the player is told. It
 // is returned by hand, never automatically.
 function owedText(order, k, list, kinds, verb) {
-  return list.filter((x) => x.status !== 'applied').map((x) => {
+  return list.filter((x) => x.status !== 'applied' && x.status !== 'replaced').map((x) => {
     const sk = require('./nowpayments').coin(x.coin);
     const what = x.amount + ' ' + (sk && sk.chain === 'sol' ? sk.unit + ' (Solana)' : x.coin);
     if (x.status === 'returned') return `<p>${esc(what + ' that was not used for this order was returned to you')} (${base.localTime(x.returned.at, 'datetime')}${esc(', transaction ' + x.returned.txid)}).</p>`;
