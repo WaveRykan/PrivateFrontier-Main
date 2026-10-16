@@ -3,22 +3,24 @@
 // The real payout signer runs as its own process (../privatefrontier-signer), the chains are the
 // local stand-in (fake coins; it checks every signature, nonce and coin itself), and the website's
 // modules run on an in-memory database. Nothing leaves this machine and data/db.json is never touched.
-//   A. Setup: the signer's wallets are pinned; addresses start their 24-hour clock at the signer;
-//      mainnet and production are refused.
-//   B. First payout to a new address waits for the owner; the owner approves (signer code); it is
-//      signed, the money moves to payout:in_flight before broadcast, it is broadcast, checked on the
-//      website's own two nodes and marked paid after 12 confirmations; the network fee is booked.
-//   C. A day later the same address goes out on its own; limits: $25 automatic, never above $50,
-//      $50 per player and $100 site-wide in 24 hours.
-//   D. Payment holds, unknown or blocked countries, sanctioned addresses, shared addresses.
+//   A. Setup: the signer's wallets are pinned; mainnet and production are refused.
+//   B. Approved → sent: a withdrawal approved by TokenBlox's existing rules is signed, the money moves
+//      to payout:in_flight before broadcast, it is broadcast, checked on the website's own two nodes
+//      and marked paid after 12 confirmations; the network fee is booked. A new address is paid at
+//      once; amounts above $50 and several payouts a day go out like any other approved withdrawal.
+//   C. The existing review decides: a withdrawal in review is not sent until staff approve it, then
+//      it goes out with no second approval.
+//   D. Payment holds, closed countries, sanctioned or changed addresses (blocked); a stale sanctions
+//      list (waits); a hold lifted (sent).
 //   E. Never twice: the signer unreachable mid-request, the answer lost after signing, two job runs at
 //      once, a broadcast that fails, a fee bump, the payout wallet running low, a conflict (the job
 //      stops itself and the signer).
-//   F. STOP without a code; ON with the owner's code starts the signer again.
+//   F. STOP without a code; ON (owner) starts the signer again; after an anomaly only once the owner
+//      acknowledged it on the signer itself.
 //   G. Cancellation on chain and a transfer that reverts: the money goes back only through the owner,
 //      once the chain and the signer agree nothing was paid.
 //   H. Bitcoin: the same flow with the locked BTC amount, two Esplora APIs, 3 confirmations.
-//   I. What the owner and the player see; no key, secret or approval code anywhere.
+//   I. What the owner and the player see; no key or secret anywhere.
 //
 //   node scripts/autopayout-smoke.js   (needs `npm install` in ../privatefrontier-signer)
 const fs = require('fs');
@@ -48,6 +50,7 @@ let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; console.log('  ok  ' + m); };
 const eq = (a, b, m) => { assert.deepEqual(a, b, m); checks++; console.log('  ok  ' + m); };
 const DAY = 86400000, HOUR = 3600000, MIN = 60000;
+const usd = (c) => '$' + (c / 100).toFixed(2);
 
 (async () => {
   const sanctionedEth = '0x' + crypto.randomBytes(20).toString('hex');
@@ -56,7 +59,7 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   const net = w.net.url;
   const health = (await H.call(signer.base, w.secret, 'GET', '/v1/health')).json;
   const HOT = health.wallets;
-  w.ethereum.fundEth(HOT.eth, 10n ** 18n); w.ethereum.mint(HOT.eth, 150000000n);
+  w.ethereum.fundEth(HOT.eth, 10n ** 18n); w.ethereum.mint(HOT.eth, 1000000000n);
   w.bitcoin.fund(HOT.btc, 600000, sbtc.decodeAddress(HOT.btc, { hrp: 'bcrt', p2pkh: 0x6f, p2sh: 0xc4 }).script.toString('hex'));
   Object.assign(process.env, {
     AUTO_PAYOUTS: '1', AUTO_PAYOUT_NETWORK: 'regtest', SIGNER_URL: signer.base, SIGNER_API_SECRET: w.secret,
@@ -84,7 +87,7 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   db.settings.countries = { byCountry: { US: { withdrawal: true }, KP: { withdrawal: false } }, unknownSite: true };
   // The withdrawal counters run on real time while this test moves the payout clock by days: allow
   // more withdrawals per day than the defaults (within the owner's allowed ranges).
-  db.settings.finance = { ...(db.settings.finance || {}), withdrawPerDayCount: 50, withdrawPerDayCents: 1000000, withdrawPerWeekCents: 1000000, withdrawPerMonthCents: 1000000, withdrawMaxPending: 10 };
+  db.settings.finance = { ...(db.settings.finance || {}), withdrawPerDayCount: 50, withdrawMaxCents: 40000, withdrawPerDayCents: 1000000, withdrawPerWeekCents: 1000000, withdrawPerMonthCents: 1000000, withdrawMaxPending: 10 };
   journal.post(db, { kind: 'test_setup', idemKey: 'test:setup', refs: {}, lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 800000 }, ...NAMES.map((n, i) => ({ account: 'player:' + person(11 + i, n).id + ':cash:available', currency: 'USD', amount: -30000 })), { account: 'equity:owner_capital', currency: 'USD', amount: -800000 + 30000 * NAMES.length }] });
   for (const u of db.users) terms.accept(db, u, 'withdrawals', null);
   const IDS = Object.fromEntries([['Boss', person(1, 'Boss').id], ...NAMES.map((n, i) => [n, person(11 + i, n).id])]);
@@ -95,13 +98,10 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   const run = (o = {}) => ap.run(load, save, { nowMs: clock, signerTestNow: clock, forceBalances: true, ...o });
   const W = (id) => db.finance.withdrawals.find((x) => x.id === id);
   const avail = (name) => cash.cashBalances(db, U(name).id).available;
-  const ethAddr = () => { const pub = secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), false); return require(path.join(SIGNER_DIR, 'src', 'eth')).addressOf(Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true))); };
+  const ethAddr = () => { return require(path.join(SIGNER_DIR, 'src', 'eth')).addressOf(Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true))); };
   const btcAddr = () => sbtc.p2wpkhAddress(Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true)), { hrp: 'bcrt' });
   const setUsdt = (name, account) => cash.setPayoutDestination(db, U(name), { provider: 'manual_usdt', label: 'USDT', account });
   const ask = (name, cents, opts = {}) => cash.requestWithdrawal(db, U(name), cents, { requestKey: 'k_' + crypto.randomBytes(4).toString('hex'), ...opts });
-  // Approval codes are single use: each new one belongs to a new 30-second step.
-  const code = () => { clock += 31000; return w.code(clock); };
-  const ageDest = (name, ms) => { for (const d of U(name).payoutDestinations || []) if (!d.removedAt) d.verifiedAt = new Date(Date.parse(d.verifiedAt) - ms).toISOString(); };
   const usdtOf = (a) => w.ethereum.token.get(String(a).toLowerCase()) || 0n;
   const flight = () => (db.finance.withdrawals || []).filter((x) => x.status === 'processing' && x.autoPayout);
   ap.switchOn(db, OWNER, 'Testing automatic payouts on regtest');
@@ -113,32 +113,23 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
     ok(re.test(ap.setupProblem()), k + '=' + v + ': refused (' + ap.setupProblem().slice(0, 60) + '…)');
     if (keep === undefined) delete process.env[k]; else process.env[k] = keep;
   }
+  eq(ap.switchOn(db, U('Bravo'), 'A player tries to switch it on').error, 'Only the owner can turn automatic payouts on.', 'only the owner turns it on');
   const alpha = ethAddr();
   setUsdt('Alpha', alpha);
   eq(cash.setPayoutDestination(db, U('Bravo'), { provider: 'manual_usdt', label: 'x', account: HOT.eth }).error, 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.', 'the automatic payout wallet can never be a player\'s address');
   ok(/mainnet address/.test(cash.setPayoutDestination(db, U('Bravo'), { provider: 'manual_btc', label: 'x', account: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' }).error || ''), 'on the test network a mainnet Bitcoin address is refused');
   await run();
-  ok(U('Alpha').payoutDestinations.find((d) => !d.removedAt).signerRegisteredAt, 'the address was registered with the signer (its own 24-hour clock)');
-  ok(db.finance.autoPayoutStatus.health.ok && db.finance.autoPayoutStatus.balances.eth.usdtUnits === '150000000', 'the signer is healthy and the wallet balance is read');
+  ok(db.finance.autoPayoutStatus.health.ok && db.finance.autoPayoutStatus.balances.eth.usdtUnits === '1000000000', 'the signer is healthy and the wallet balance is read');
 
-  console.log('B. First payout to a new address: the owner decides');
+  console.log('B. Approved → sent automatically');
   const w1 = ask('Alpha', 2000).withdrawal;
   eq(w1.status, 'approved', '$20 withdrawal approved by the existing checks');
-  await run();
-  eq([W(w1.id).autoPayout.state, W(w1.id).status], ['review', 'approved'], 'not sent: waits for the owner');
-  ok(W(w1.id).autoPayout.reasons.includes('First payout to this address.') && W(w1.id).autoPayout.reasons.includes('The payout address was set less than 24 hours ago.'), 'the reasons are recorded for the owner');
-  ok(db.users.find((u) => u.id === OWNER.id) && (db.notifications || []).some((n) => n.userId === OWNER.id && /waits for your decision/.test(n.title)), 'the owner is told');
-  const page1 = String(require('../lib/v9html').walletPage(db, U('Alpha')));
-  ok(/approved, waiting to be sent/.test(page1) && !/First payout|24 hours ago|signer|sanction/i.test(page1), 'the player sees "approved, waiting to be sent" and nothing internal');
-  eq(ap.approve(db, OWNER, w1.id, '12', 'Checked the player and address', clock).error, 'Enter the 6-digit approval code from the payout signer\'s authenticator entry (not your website code).', 'approving needs the signer approval code');
-  eq(ap.approve(db, U('Bravo'), w1.id, code(), 'Checked the player and address', clock).error, 'Only the owner approves automatic payouts.', 'only the owner approves');
-  ok(ap.approve(db, OWNER, w1.id, code(), 'Checked the player and the address', clock).ok, 'the owner approves');
   const inFlightBefore = journal.balance(db, 'payout:in_flight');
   // Count every broadcast: the money must be in payout:in_flight before the first one.
   const seen = [];
   const watch = async (url, o) => { if (/\/eth2?$/.test(String(url)) && o?.body && /eth_sendRawTransaction/.test(o.body)) seen.push(journal.balance(db, 'payout:in_flight')); return fetch(url, o); };
   await run({ fetchImpl: watch });
-  eq(W(w1.id).status, 'processing', 'signed: the withdrawal is processing');
+  eq(W(w1.id).status, 'processing', 'a new address, no waiting and no second approval: signed and processing on the first run');
   ok(seen.length >= 1 && seen.every((b) => b === inFlightBefore - 2000), 'the money was in payout:in_flight before the transaction was broadcast');
   eq(usdtOf(alpha), 17000000n, 'broadcast to both nodes and mined once: exactly $17.00 in USDT (the $20 less the $3 fee)');
   ok(/sent, waiting for network confirmations \(\d+ of 12\)/.test(String(require('../lib/v9html').walletPage(db, U('Alpha')))), 'the player sees the transaction and its confirmations');
@@ -149,66 +140,70 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   eq(journal.balance(db, 'payout:in_flight'), inFlightBefore, 'payout:in_flight is back to where it was');
   eq(W(w1.id).autoPayout.signerState, 'paid', 'the signer agrees on its own node');
   ok(/paid/.test(String(require('../lib/v9html').walletPage(db, U('Alpha')))) && (db.notifications || []).some((n) => n.userId === U('Alpha').id && /on its way/.test(n.title)), 'the player was told it is on its way, then paid');
+  // More payouts the same day, and amounts above the old prototype limits: only TokenBlox's own
+  // withdrawal limits apply (here raised for the test, as the owner can).
+  const w2 = ask('Alpha', 2000).withdrawal; await run(); w.ethereum.mine(12); await run();
+  const w3 = ask('Alpha', 9000).withdrawal;
+  eq(w3.status, 'approved', '$90 approved by the existing checks');
+  await run(); w.ethereum.mine(12); await run();
+  eq([W(w2.id).status, W(w3.id).status, usdtOf(alpha)], ['completed', 'completed', 17000000n * 2n + 83500000n], 'a second payout the same day and a $90 payout: both sent automatically ($83.50 for the $90)');
 
-  console.log('C. Automatic payouts and the limits');
-  clock += 25 * HOUR;
-  const r2 = ask('Alpha', 2000); ok(r2.ok, 'second withdrawal requested (' + (r2.error || 'ok') + ')'); const w2 = r2.withdrawal;
+  console.log('C. The existing review decides');
+  const bravo = ethAddr(); setUsdt('Bravo', bravo);
+  const big = Math.floor(require('../lib/financeAdmin').settings(db).withdrawMaxCents / 2) + 100;
+  const w6 = ask('Bravo', big).withdrawal;
+  eq(w6.status, 'pending_review', usd(big) + ': the existing review applies (above half the maximum)');
   await run();
-  eq(W(w2.id).autoPayout.approvedBy, 'automatic', 'a day later: sent on its own ($20, paid address older than 24 hours)');
-  w.ethereum.mine(12); await run();
-  eq(W(w2.id).status, 'completed', 'and paid');
-  const w3 = ask('Alpha', 2000).withdrawal; await run(); w.ethereum.mine(12); await run();
-  eq(W(w3.id).status, 'completed', 'a second $20 the same day: automatic ($40 in 24 hours)');
-  const w4 = ask('Alpha', 2000).withdrawal; await run();
-  eq([W(w4.id).status, W(w4.id).autoPayout.state, /\$50\.00 in 24 hours/.test(W(w4.id).autoPayout.why)], ['approved', 'waiting', true], 'a third $20 ($60 in 24 hours): waits for the player\'s limit');
-  ok(cash.cancelWithdrawal(db, U('Alpha'), w4.id).ok, 'the player can still cancel a waiting withdrawal');
-  // $30: above the automatic limit; $60: never automatic.
-  const bravo = ethAddr(); setUsdt('Bravo', bravo); ageDest('Bravo', 30 * HOUR);
-  db.finance.withdrawals.push({ id: 'wdr_' + crypto.randomBytes(8).toString('hex'), userId: U('Bravo').id, status: 'completed', amountCents: 500, payoutCents: 300, createdAt: iso(10 * DAY), autoPayout: { state: 'paid', address: bravo, chain: 'eth' } });
-  await run();
-  const w5 = ask('Bravo', 3000).withdrawal; await run();
-  eq([W(w5.id).autoPayout.state, W(w5.id).autoPayout.reasons], ['review', ['Above the automatic limit of $25.00.']], '$30: waits for the owner');
-  const w6 = ask('Bravo', 6000).withdrawal;
-  eq(w6.status, 'pending_review', '$60: the existing review applies first');
+  ok(!W(w6.id).autoPayout && W(w6.id).status === 'pending_review', 'in review: nothing is sent');
   cash.review(db, OWNER, w6.id, 'approve', 'Checked it');
   await run();
-  ok(W(w6.id).autoPayout.state === 'blocked' && /never sent automatically/.test(W(w6.id).autoPayout.why), '$60: never automatic, even approved (pay it by hand)');
-  ok(ap.approve(db, OWNER, w6.id, code(), 'Trying to send $60', clock).error, 'the owner cannot approve it for automatic sending');
-  ok(ap.approve(db, OWNER, w5.id, code(), 'Checked the $30 payout', clock).ok, 'the owner approves the $30');
-  await run();
+  eq(W(w6.id).status, 'processing', 'approved in Withdrawals: sent on the next run, no second approval');
   w.ethereum.mine(12); await run();
-  eq([W(w5.id).status, usdtOf(bravo)], ['completed', 26500000n], '$30 sent after approval: $26.50 arrived ($30 less $3.50)');
-  cash.review(db, OWNER, w6.id, 'reject', 'Paid by hand instead');
+  eq(W(w6.id).status, 'completed', 'and paid');
 
-  console.log('D. Holds, countries, sanctions, shared addresses');
-  const charlie = ethAddr(); setUsdt('Charlie', charlie); ageDest('Charlie', 30 * HOUR);
+  console.log('D. Holds, countries, sanctions, changed addresses');
+  const charlie = ethAddr(); setUsdt('Charlie', charlie);
   const w7 = ask('Charlie', 2000).withdrawal;
   require('../lib/payments').hold(db, U('Charlie').id, 'test hold', null, 'review', 'a payment on your account needs a check');
   await run();
   ok(W(w7.id).autoPayout.state === 'blocked' && /payment hold/.test(W(w7.id).autoPayout.why), 'a payment hold after approval: blocked, never sent');
-  ok(ap.approve(db, OWNER, w7.id, code(), 'Approving despite the hold', clock).error, 'and the owner\'s approval does not override it');
-  const delta = sanctionedEth; setUsdt('Delta', delta); ageDest('Delta', 30 * HOUR);
+  ok((db.notifications || []).some((n) => n.userId === OWNER.id && /not sent automatically/.test(n.title)), 'the owner is told');
+  const delta = sanctionedEth; setUsdt('Delta', delta);
   const w8 = ask('Delta', 2000).withdrawal; await run();
   ok(W(w8.id).autoPayout.state === 'blocked' && /sanctions list/.test(W(w8.id).autoPayout.why), 'a sanctioned address: blocked');
-  const echo = ethAddr(); setUsdt('Echo', echo); ageDest('Echo', 30 * HOUR); U('Echo').residency = { code: 'KP', setAt: iso(DAY) };
-  const w9 = ask('Echo', 2000, { testOverride: true }).withdrawal; await run();
-  ok(W(w9.id).autoPayout.state === 'blocked' && /country/.test(W(w9.id).autoPayout.why), 'a country that does not allow withdrawals: blocked');
-  U('Golf').residency = null;
-  setUsdt('Golf', alpha); ageDest('Golf', 30 * HOUR);
-  const w10 = ask('Golf', 2000, { testOverride: true }).withdrawal; await run();
-  ok(W(w10.id).autoPayout.reasons.includes('The player\'s country of residence is not recorded.') && W(w10.id).autoPayout.reasons.includes('Another account uses this payout address.'), 'no recorded country, an address shared with another account: the owner decides');
-  for (const x of [w7, w8, w9, w10]) cash.review(db, OWNER, x.id, 'reject', 'Test cleanup');
+  const echo = ethAddr(); setUsdt('Echo', echo);
+  const w9 = ask('Echo', 2000).withdrawal;
+  db.settings.countries.byCountry.US = { withdrawal: false };
+  await run();
+  ok(W(w9.id).autoPayout.state === 'blocked' && /country/.test(W(w9.id).autoPayout.why), 'the country closed withdrawals after the request: blocked');
+  cash.review(db, OWNER, w9.id, 'reject', 'Withdrawals closed in the country');
+  db.settings.countries.byCountry.US = { withdrawal: true };
+  const golf = ethAddr(); setUsdt('Golf', golf);
+  const w10 = ask('Golf', 2000).withdrawal;
+  const gd = U('Golf').payoutDestinations.find((d) => !d.removedAt); gd.removedAt = new Date().toISOString();
+  await run();
+  ok(W(w10.id).autoPayout.state === 'blocked' && /address changed/.test(W(w10.id).autoPayout.why), 'the payout address was removed after the request: blocked');
+  // A shared address is not a rule of its own: another account's address is paid like any other.
+  setUsdt('Golf', alpha);
+  const w11 = ask('Golf', 2000).withdrawal; await run(); w.ethereum.mine(12); await run();
+  eq(W(w11.id).status, 'completed', 'an address another account also uses: sent (no extra rule)');
+  for (const x of [w8, w10]) cash.review(db, OWNER, x.id, 'reject', 'Test cleanup');
+  // A stale sanctions list: payouts wait (fail closed), then go out once it is fresh again.
+  clock += 49 * HOUR;
+  const noList = async (url, o) => { if (/sanctions\.csv/.test(String(url))) throw new Error('down (simulated)'); return fetch(url, o); };
+  const w12 = ask('Golf', 2000).withdrawal;
+  await run({ fetchImpl: noList });
+  ok(W(w12.id).autoPayout?.state === 'waiting' && /sanctions list is out of date/.test(W(w12.id).autoPayout.why) && W(w12.id).status === 'approved', 'a sanctions list older than 48 hours: the payout waits');
+  await run(); w.ethereum.mine(12); await run();
+  eq(W(w12.id).status, 'completed', 'list downloaded again: sent and paid');
+  // The hold is lifted: the blocked withdrawal is looked at again and sent.
+  for (const h of db.finance.holds.filter((x) => x.userId === U('Charlie').id)) { h.releasedAt = new Date().toISOString(); h.liftedAt = h.releasedAt; }
+  ok(!require('../lib/payments').onHold(db, U('Charlie').id), 'the payment hold is lifted');
+  await run(); w.ethereum.mine(12); await run();
+  eq([W(w7.id).status, usdtOf(charlie)], ['completed', 17000000n], 'the blocked withdrawal is sent once the existing rule allows it');
 
   console.log('E. Never twice');
-  // The signer keeps its own history: a website record alone never makes an address "paid before"
-  // there. Hotel's address gets a real first payout (owner-approved), then a day passes.
   const hotel = ethAddr(); setUsdt('Hotel', hotel);
-  const e0 = ask('Hotel', 2000).withdrawal;
-  await run();
-  ok(ap.approve(db, OWNER, e0.id, code(), 'First payout to Hotel', clock).ok, 'first payout to Hotel approved by the owner');
-  await run(); w.ethereum.mine(12); await run();
-  eq(W(e0.id).status, 'completed', 'and paid');
-  clock += 25 * HOUR; ageDest('Hotel', 25 * HOUR);
   // The signer goes down between its health check and the payout request: the request stays
   // "signing", nothing else happens. (With the signer down from the start nothing is picked at all.)
   const refuse = async (url, o) => { if (/\/v1\/payouts$/.test(String(url))) throw new Error('connect ECONNREFUSED (simulated)'); return fetch(url, o); };
@@ -225,16 +220,15 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   ok(ra.skipped || rb.skipped, 'two runs at the same moment: the second one skips');
   eq([W(e1.id).status, W(e1.id).autoPayout.attempts.length], ['processing', 1], 'the retry got the one transaction signed before');
   w.ethereum.mine(12); await run();
-  eq([W(e1.id).status, usdtOf(hotel)], ['completed', 34000000n], 'paid exactly once ($17.00 for a $20 withdrawal, after the first $17.00)');
+  eq([W(e1.id).status, usdtOf(hotel)], ['completed', 17000000n], 'paid exactly once ($17.00 for a $20 withdrawal)');
   // A broadcast that fails: signed, processing, retried next time.
-  clock += 25 * HOUR;
   w.ethereum.downPaths = new Set(['/eth', '/eth2']);
   const e2 = ask('Hotel', 2000).withdrawal;
   await run();
   ok(W(e2.id).status === 'processing' && !W(e2.id).autoPayout.everBroadcast && W(e2.id).autoPayout.broadcastError, 'the nodes are down: signed and held in payout:in_flight, not broadcast, nothing told to the player');
   w.ethereum.downPaths = new Set();
   await run(); w.ethereum.mine(12); await run();
-  eq([W(e2.id).status, usdtOf(hotel)], ['completed', 51000000n], 'broadcast on the next run, paid once');
+  eq([W(e2.id).status, usdtOf(hotel)], ['completed', 34000000n], 'broadcast on the next run, paid once');
   // A fee bump: the miner is paused, 21 minutes pass, the bump replaces the payout.
   w.ethereum.automine = false;
   const e3 = ask('Hotel', 2000).withdrawal;
@@ -243,20 +237,20 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   clock += 21 * MIN; await run();
   eq(W(e3.id).autoPayout.attempts.map((a) => a.kind), ['payout', 'bump'], 'after 20 minutes unconfirmed: a fee bump with the same nonce');
   w.ethereum.mine(13); await run();
-  eq([W(e3.id).status, W(e3.id).payoutRef !== firstTx, usdtOf(hotel)], ['completed', true, 68000000n], 'the bump was mined, the payout counted once');
-  // A conflict (the record changed after signing): the job stops itself.
+  eq([W(e3.id).status, W(e3.id).payoutRef !== firstTx, usdtOf(hotel)], ['completed', true, 51000000n], 'the bump was mined, the payout counted once');
   w.ethereum.automine = true;
-  clock += 25 * HOUR;
+  // The payout wallet runs low: the signer refuses before signing, the withdrawal waits.
+  const kept = w.ethereum.token.get(HOT.eth.toLowerCase());
+  w.ethereum.token.set(HOT.eth.toLowerCase(), 1000000n);
   const e4 = ask('Hotel', 2000).withdrawal;
   await run();
-  // The wallet was funded with 150 test USDT and $145.50 has gone out: not enough for $17.
   ok(W(e4.id).status === 'approved' && W(e4.id).autoPayout.state === 'waiting' && /funded/.test(W(e4.id).autoPayout.why), 'the payout wallet ran low: the signer refuses before signing, the withdrawal waits');
   ok((db.notifications || []).some((n) => n.userId === OWNER.id && /waiting/.test(n.title)), 'and the owner is told');
-  w.ethereum.mint(HOT.eth, 150000000n);
+  w.ethereum.token.set(HOT.eth.toLowerCase(), kept);
   await run();
-  const signedE4 = W(e4.id).autoPayout;
-  ok(signedE4.state === 'sent', 'topped up: signed on the next run');
+  ok(W(e4.id).autoPayout.state === 'sent', 'topped up: signed on the next run');
   w.ethereum.mine(12); await run();
+  // A conflict (the record changed after signing): the job stops itself.
   W(e4.id).status = 'approved'; Object.assign(W(e4.id).autoPayout, { state: 'signing', payoutCents: 1600 });
   await run();
   ok(ap.settings(db).tripped && /conflict/.test(ap.settings(db).tripped.reason), 'a request for the same withdrawal with other details: the signer refuses and automatic payouts stop themselves');
@@ -270,21 +264,41 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   eq(ap.stop(db, U('Bravo'), 'x').error, 'Only the owner or a withdrawal reviewer can stop automatic payouts.', 'a player cannot stop it');
   const h1 = ask('Hotel', 2000).withdrawal;
   await run();
-  ok(!W(h1.id).autoPayout, 'while stopped nothing is picked');
-  ok(ap.switchOn(db, OWNER, 'Back on after the test stop', { signerCode: code() }, clock).ok, 'the owner turns it on with a signer code');
+  ok(!W(h1.id).autoPayout && W(h1.id).status === 'approved', 'while stopped nothing is picked');
+  ok(ap.switchOn(db, OWNER, 'Back on after the test stop', clock).ok, 'the owner turns it on (fresh website code in the route, no signer code)');
   await run();
-  ok(!(await H.call(signer.base, w.secret, 'GET', '/v1/health')).json.stopped, 'the signer was started again with the owner\'s code');
+  ok(!(await H.call(signer.base, w.secret, 'GET', '/v1/health')).json.stopped, 'the signer the website had stopped was started again');
   await run();
   eq(W(h1.id).autoPayout?.state, 'sent', 'and on the next run the waiting withdrawal went out');
   w.ethereum.mine(12); await run();
   eq(W(h1.id).status, 'completed', 'paid');
+  // The signer stopped itself (an anomaly): the website cannot start it again; the owner acknowledges
+  // it on the signer's own service (SIGNER_ACK_ANOMALY), then turns automatic payouts on.
+  await signer.stop();
+  const stateFile = path.join(w.dir, 'state.json'), sj = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  sj.stopped = { at: new Date().toISOString(), reason: 'anomaly: test', by: 'signer', anomalyId: 'an_test0001' };
+  fs.writeFileSync(stateFile, JSON.stringify(sj));
+  signer = await H.spawnSigner(w.env); process.env.SIGNER_URL = signer.base;
+  const h2 = ask('Hotel', 2000).withdrawal;
+  await run();
+  ok(/SIGNER_ACK_ANOMALY=an_test0001/.test(ap.settings(db).tripped?.reason || '') && !W(h2.id).autoPayout, 'an anomaly stop: the website\'s start is refused, automatic payouts stop themselves, nothing is sent');
+  ok(ap.switchOn(db, OWNER, 'Trying again before the acknowledgement', clock).ok, 'the owner turns it on before acknowledging it on the signer');
+  await run();
+  ok(ap.settings(db).tripped && !W(h2.id).autoPayout, 'still refused: it stops again');
+  await signer.stop();
+  signer = await H.spawnSigner({ ...w.env, SIGNER_ACK_ANOMALY: 'an_test0001' }); process.env.SIGNER_URL = signer.base;
+  ok(ap.switchOn(db, OWNER, 'Anomaly checked and acknowledged on the signer', clock).ok, 'acknowledged on the signer; the owner turns it on');
+  await run(); await run();
+  eq(W(h2.id).autoPayout?.state, 'sent', 'the signer started and the waiting withdrawal went out');
+  w.ethereum.mine(12); await run();
+  eq(W(h2.id).status, 'completed', 'paid');
 
   console.log('G. Cancellation and a failed transfer');
-  clock += 25 * HOUR;
   w.ethereum.automine = false;
   const f1 = ask('Hotel', 2000).withdrawal;
   await run();
-  ok(ap.cancel(db, OWNER, f1.id, code(), 'Cancelling for the test', clock).ok, 'the owner asks to cancel (signer code)');
+  eq(ap.cancel(db, U('Bravo'), f1.id, 'Not mine to cancel', clock).error, 'Only the owner cancels automatic payouts.', 'only the owner cancels');
+  ok(ap.cancel(db, OWNER, f1.id, 'Cancelling for the test', clock).ok, 'the owner asks to cancel');
   await run();
   eq(W(f1.id).autoPayout.attempts.map((a) => a.kind), ['payout', 'cancel'], 'a cancellation with the same nonce was signed and broadcast');
   w.ethereum.mine(13); await run();
@@ -309,10 +323,7 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   const g1 = cash.requestWithdrawal(db, U('Foxtrot'), 2000, { requestKey: 'k_btc1', btcQuote: btcPayout.readQuote(U('Foxtrot'), q.token) }).withdrawal;
   eq(g1.btc.sats, 28333, '$17 at $60,000 = 28,333 sats, locked at the request');
   await run();
-  eq(W(g1.id).autoPayout.state, 'review', 'first payout: the owner decides');
-  ap.approve(db, OWNER, g1.id, code(), 'Checked the Bitcoin address', clock);
-  await run();
-  eq(W(g1.id).status, 'processing', 'signed and broadcast to both Bitcoin APIs');
+  eq(W(g1.id).status, 'processing', 'approved: signed and broadcast to both Bitcoin APIs');
   w.bitcoin.mine(3); await run();
   const paidBtc = W(g1.id);
   eq([paidBtc.status, paidBtc.autoPayout.state], ['completed', 'paid'], 'paid after 3 confirmations on both APIs');
@@ -323,16 +334,16 @@ const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   console.log('I. What the owner and the player see');
   const fin = String(require('../lib/financehtml').financePage(db, OWNER, { mfaAt: new Date().toISOString() }));
   ok(/id="auto-payouts"/.test(fin) && /STOP automatic payouts/.test(fin) && /Mainnet is refused by this build/.test(fin), 'Admin → Finance shows the panel, the STOP button and the test-only mode');
-  ok(![w.secret, w.totpSecret].some((s) => fin.includes(s)) && !/approvalCode|"code"/.test(JSON.stringify(db.finance.withdrawals.map((x) => x.autoPayout?.approval || {}))), 'no signer secret on the page, no approval code left in the records');
+  ok(!/signerCode|Signer approval code|Limits \(testing phase\)|Approve and send/.test(fin), 'no signer code fields, limits or extra approval on the page');
+  ok(!fin.includes(w.secret), 'no signer secret on the page');
   const keys = JSON.parse(fs.readFileSync(path.join(w.dir, 'test-keys.json'), 'utf8'));
   const everything = JSON.stringify(db) + fin;
   ok(![keys.eth, keys.btc].some((k) => everything.includes(k)), 'the payout keys appear nowhere in the website\'s data or pages');
   const wal = String(require('../lib/v9html').walletPage(db, U('Foxtrot')));
-  ok(/network fee is paid by TokenBlox|Bitcoin network fee is paid by TokenBlox/.test(wal) || /paid/.test(wal), 'the Wallet states who pays the network fee');
-  ok(/sent automatically; others are reviewed/.test(wal), 'the Wallet says withdrawals that pass every check are sent automatically');
+  ok(/approved withdrawals are sent automatically/.test(wal), 'the Wallet says approved withdrawals are sent automatically');
   ok(!/Signer:|sanction|risk signal|anomal/i.test(wal), 'and nothing internal');
   eq(journal.verify(db), [], 'the books balance');
-  ok(db.auditLog.some((a) => a.action === 'auto_payout_approved') && db.auditLog.some((a) => a.action === 'auto_payout_paid') && db.auditLog.some((a) => a.action === 'auto_payout_stopped') && db.auditLog.some((a) => a.action === 'auto_payout_returned'), 'every step is in the audit log');
+  ok(db.auditLog.some((a) => a.action === 'auto_payout_signing_requested') && db.auditLog.some((a) => a.action === 'auto_payout_paid') && db.auditLog.some((a) => a.action === 'auto_payout_stopped') && db.auditLog.some((a) => a.action === 'auto_payout_returned'), 'every step is in the audit log');
 
   await signer.stop(); w.net.server.close();
   console.log('TokenBlox automatic payout checks passed (' + checks + ' checks)');

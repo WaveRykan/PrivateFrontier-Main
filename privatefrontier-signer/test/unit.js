@@ -1,15 +1,14 @@
 'use strict';
 // The payout signer's pieces on their own, against published test vectors where they exist:
-// BIP 143 (SegWit signature digest), BIP 173 / 350 (addresses), AWS Signature V4 ("get-vanilla"),
-// RFC 6238 (approval codes); plus Ethereum signing round trips, low-S folding of KMS-style
-// signatures, the configuration refusals (mainnet, limits above the testing ceilings) and the
+// BIP 143 (SegWit signature digest), BIP 173 / 350 (addresses), AWS Signature V4 ("get-vanilla");
+// plus Ethereum signing round trips, low-S folding of KMS-style
+// signatures, the configuration refusals (mainnet, mainnet contract and chain) and the
 // policy rules. No network.
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const btc = require('../src/btc');
 const eth = require('../src/eth');
 const ecdsa = require('../src/ecdsa');
-const totp = require('../src/totp');
 const sigv4 = require('../src/sigv4');
 const auth = require('../src/auth');
 const config = require('../src/config');
@@ -63,14 +62,8 @@ const throws = (fn, re, m) => { assert.throws(fn, re, m); checks++; };
   ok(!ecdsa.verify(crypto.randomBytes(32), folded, pub), 'a signature of another digest does not verify');
   eq(ecdsa.recoveryBit(d, folded, pub), sig.recovery, 'recovery bit found from the public key');
 }
-// ---- SigV4 (AWS published vector) and approval codes (RFC 6238) ----
+// ---- SigV4 (AWS published vector) ----
 eq(sigv4.sign({ method: 'GET', url: 'https://example.amazonaws.com/', region: 'us-east-1', service: 'service', accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', now: new Date('2015-08-30T12:36:00Z') }).signature, '5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31', 'AWS SigV4 get-vanilla vector');
-eq([totp.hotp(Buffer.from('12345678901234567890'), 1, 8), totp.hotp(Buffer.from('12345678901234567890'), 37037036, 8)], ['94287082', '07081804'], 'RFC 6238 vectors');
-{
-  const s = totp.newSecret(), now = Date.now(), code = totp.hotp(totp.base32Decode(s), Math.floor(now / 30000));
-  ok(totp.verify(s, code, now, 1) !== null && totp.verify(s, code, now + 120000, 1) === null && totp.verify(s, '000000', now) === null, 'approval codes expire and wrong codes fail');
-  eq(s.length, 32, 'new approval secrets hold 160 bits (32 base32 characters)');
-}
 // ---- request authentication ----
 {
   const secret = crypto.randomBytes(24).toString('hex'), cache = new auth.NonceCache(), now = Date.now();
@@ -84,63 +77,36 @@ eq([totp.hotp(Buffer.from('12345678901234567890'), 1, 8), totp.hotp(Buffer.from(
 }
 // ---- configuration ----
 {
-  const base = { SIGNER_NETWORK: 'testnet', SIGNER_API_SECRET: 'k'.repeat(40), SIGNER_OWNER_TOTP_SECRET: totp.newSecret(), SIGNER_KEY_BACKEND: 'local-test', SIGNER_BTC_API_URL: 'https://mempool.space/testnet/api' };
+  const base = { SIGNER_NETWORK: 'testnet', SIGNER_API_SECRET: 'k'.repeat(40), SIGNER_KEY_BACKEND: 'local-test', SIGNER_BTC_API_URL: 'https://mempool.space/testnet/api' };
   const withEnv = (over, fn) => { const keep = { ...process.env }; for (const k of Object.keys(process.env)) if (k.startsWith('SIGNER_')) delete process.env[k]; Object.assign(process.env, base, over); try { return fn(); } finally { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); } };
-  eq(withEnv({}, () => config.load().limits), { autoTxCents: 2500, maxTxCents: 5000, userDayCents: 5000, siteDayCents: 10000, walletMaxCents: 25000, addressAgeMs: 86400000 }, 'default limits are the owner\'s testing-phase limits');
   throws(() => withEnv({ SIGNER_NETWORK: 'mainnet' }, () => config.load()), /Mainnet is refused/, 'mainnet is refused by this build');
   throws(() => withEnv({ SIGNER_NETWORK: 'bitcoin' }, () => config.load()), /Mainnet is refused/, 'mainnet under another name is refused');
-  throws(() => withEnv({ SIGNER_MAX_TX_CENTS: '5001' }, () => config.load()), /ceiling/, 'a hard limit above $50 is refused');
-  throws(() => withEnv({ SIGNER_SITE_DAY_CENTS: '20000' }, () => config.load()), /ceiling/, 'a site-wide limit above $100 is refused');
-  throws(() => withEnv({ SIGNER_AUTO_TX_CENTS: '2600' }, () => config.load()), /ceiling/, 'an automatic limit above $25 is refused');
-  eq(withEnv({ SIGNER_ADDRESS_AGE_HOURS: '2' }, () => config.load().limits.addressAgeMs), 86400000, 'the address age can never drop below 24 hours');
-  eq(withEnv({ SIGNER_AUTO_TX_CENTS: '1000' }, () => config.load().limits.autoTxCents), 1000, 'limits can be lowered');
   throws(() => withEnv({ SIGNER_API_SECRET: 'short' }, () => config.load()), /SIGNER_API_SECRET/, 'a short API secret is refused');
-  throws(() => withEnv({ SIGNER_OWNER_TOTP_SECRET: 'JBSWY3DPEHPK3PXP' }, () => config.load()), /TOTP/, 'a short approval secret is refused');
   throws(() => withEnv({ SIGNER_ETH_RPC_URL: 'https://sepolia.example', SIGNER_USDT_CONTRACT: '0xdac17f958d2ee523a2206206994597c13d831ec7' }, () => config.load()), /mainnet USDT/, 'the mainnet USDT contract is refused');
   throws(() => withEnv({ SIGNER_NETWORK: 'regtest', SIGNER_ETH_RPC_URL: 'http://127.0.0.1:1/', SIGNER_ETH_CHAIN_ID: '1', SIGNER_USDT_CONTRACT: '0x' + '11'.repeat(20) }, () => config.load()), /never 1/, 'chain id 1 is refused even on regtest');
   throws(() => withEnv({ SIGNER_BTC_API_URL: 'http://evil.example/api' }, () => config.load()), /https/, 'a plain-http remote endpoint is refused');
   eq(withEnv({}, () => config.load().chains.eth), undefined, 'a chain without its endpoint is not offered');
 }
-// ---- policy ----
+// ---- policy: technical and legal checks only (business rules are the website's existing ones) ----
 {
-  const cfg = { network: config.NETWORKS.regtest, chains: { eth: { decimals: 6 }, btc: { priceTolerancePct: 5 } }, limits: { autoTxCents: 2500, maxTxCents: 5000, userDayCents: 5000, siteDayCents: 10000, addressAgeMs: 86400000 }, forcedStop: false };
+  const cfg = { network: config.NETWORKS.regtest, chains: { eth: { decimals: 6 }, btc: { priceTolerancePct: 5 } }, forcedStop: false };
   const list = { problem: () => '', listed: (c, a) => a === '0x' + '66'.repeat(20) };
   const now = Date.parse('2026-10-16T12:00:00Z');
-  const fresh = () => ({ payouts: {}, addresses: {}, paidAddresses: {}, stopped: null });
   const to = '0x' + '77'.repeat(20);
   const req = (o = {}) => policy.shape(cfg, { withdrawalId: 'wdr_' + crypto.randomBytes(8).toString('hex'), userRef: 'usr_one', chain: 'eth', to, payoutCents: 1700, amountCents: 2000, ...o });
   const ev = (state, r, extra = {}) => policy.evaluate({ cfg, state, req: r, nowMs: now, ownAddresses: ['0x' + '99'.repeat(20)], sanctions: list, btcPriceCents: 6000000, ...extra });
-  const s = fresh();
-  eq(ev(s, req()).needsApproval, ['the signer has no record of this address for this player', 'first payout to this address'], 'an unknown address needs the owner');
-  s.addresses['eth:' + to] = { users: { usr_one: new Date(now - 25 * 3600000).toISOString() } };
-  s.paidAddresses['eth:usr_one:' + to] = 'x';
-  eq(ev(s, req()).needsApproval, [], 'a 25-hour-old address paid before: automatic');
-  s.addresses['eth:' + to].users.usr_one = new Date(now - 23 * 3600000).toISOString();
-  eq(ev(s, req()).needsApproval, ['the address was registered less than 24 hours ago'], 'a 23-hour-old address needs the owner');
-  s.addresses['eth:' + to].users.usr_one = new Date(now - 25 * 3600000).toISOString();
-  eq(ev(s, req({ payoutCents: 2400, amountCents: 2600 })).needsApproval, ['above the automatic limit of 2500 cents'], 'a $26 withdrawal needs the owner');
-  eq(ev(s, req({ payoutCents: 2500, amountCents: 2500 })).needsApproval, [], '$25 exactly: automatic');
-  eq(ev(s, req({ payoutCents: 4800, amountCents: 5100 })).code, 'refused', 'above $50: refused even for the owner');
+  const s = { payouts: {}, stopped: null };
+  ok(!ev(s, req()).refuse, 'a new address, any amount: signed (the website\'s withdrawal rules decided)');
+  ok(!ev(s, req({ payoutCents: 95000, amountCents: 100000 })).refuse, 'no extra amount limit in the signer ($1,000)');
   eq(ev(s, req({ to: '0x' + '66'.repeat(20) })).sanctioned, true, 'a sanctioned address is refused');
   eq(ev(s, req({ to: '0x' + '99'.repeat(20) })).code, 'refused', 'a TokenBlox payout wallet is refused as a destination');
   eq(ev({ ...s, stopped: { at: 'x' } }, req()).code, 'stopped', 'nothing while stopped');
   eq(ev(s, req(), { sanctions: { problem: () => 'stale', listed: () => false } }).code, 'unavailable', 'nothing without a fresh sanctions list');
-  s.addresses['eth:' + to].users.usr_two = new Date(now - 48 * 3600000).toISOString();
-  ok(ev(s, req()).needsApproval.includes('the address is registered for more than one player'), 'an address shared by two players needs the owner');
-  delete s.addresses['eth:' + to].users.usr_two;
-  // 24-hour totals count everything not proven void.
-  const mk = (id, user, cents, state, hoursAgo, chain = 'eth') => ({ withdrawalId: id, userRef: user, chain, amountCents: cents, valueCents: cents, state, createdAt: new Date(now - hoursAgo * 3600000).toISOString() });
-  s.payouts = { a: mk('wdr_aaaaaaaa', 'usr_one', 3000, 'paid', 2) };
-  eq(ev(s, req({ payoutCents: 1800, amountCents: 2000 })).needsApproval, [], '$30 + $20 = $50 for the player: allowed');
-  eq(ev(s, req({ payoutCents: 1800, amountCents: 2100 })).code, 'limit', '$30 + $21: over the player\'s $50 a day');
-  s.payouts.a.createdAt = new Date(now - 25 * 3600000).toISOString();
-  eq(ev(s, req({ payoutCents: 1800, amountCents: 2100 })).needsApproval, [], 'a day later the player\'s total starts again');
-  s.payouts = { a: mk('wdr_a1', 'usr_x', 5000, 'paid', 1), b: mk('wdr_b1', 'usr_y', 4500, 'paid', 1, 'btc'), c: mk('wdr_c1', 'usr_z', 5000, 'voided', 1) };
-  eq(ev(s, req({ payoutCents: 400, amountCents: 600 })).code, 'limit', 'site-wide: $50 + $45 + $6 is over $100 (the void one does not count)');
-  eq(ev(s, req({ payoutCents: 400, amountCents: 500 })).needsApproval, [], 'site-wide: $50 + $45 + $5 = $100 is allowed');
-  s.payouts = { a: mk('wdr_busy0001', 'usr_x', 1000, 'signed', 1) };
-  eq(ev(s, req()).code, 'busy', 'one unresolved payout per chain');
-  // Bitcoin: the signer prices the satoshis itself.
+  s.payouts = { a: { withdrawalId: 'wdr_busy0001', userRef: 'usr_x', chain: 'eth', state: 'signed', createdAt: new Date(now).toISOString() } };
+  eq(ev(s, req()).code, 'busy', 'one unresolved payout per chain (each owns its nonce or coins)');
+  s.payouts.a.state = 'paid';
+  ok(!ev(s, req()).refuse, 'once it is final, the next one goes');
+  // Bitcoin: the signer prices the satoshis itself, so a wrong amount is never signed.
   s.payouts = {}; const bto = 'bcrt1q' + 'q'.repeat(38);
   const b = policy.shape(cfg, { withdrawalId: 'wdr_btc0000001', userRef: 'usr_one', chain: 'btc', to: btc.p2wpkhAddress(Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true)), cfg.network.btc), payoutCents: 1700, amountCents: 2000, sats: 28000 });
   ok(!b.error && !ev(s, b).refuse, '28000 sats at $60,000 = $16.80 for a $17 payout: fine');
@@ -148,6 +114,7 @@ eq([totp.hotp(Buffer.from('12345678901234567890'), 1, 8), totp.hotp(Buffer.from(
   eq(ev(s, b, { btcPriceCents: null }).code, 'unavailable', 'no BTC price: nothing');
   ok(policy.shape(cfg, { withdrawalId: 'wdr_x', userRef: 'u', chain: 'eth', to, payoutCents: 1, amountCents: 1 }).error, 'malformed requests are refused');
   ok(policy.shape(cfg, { withdrawalId: 'wdr_btc0000002', userRef: 'usr_one', chain: 'btc', to: bto, payoutCents: 1700, amountCents: 2000, sats: 100 }).error, 'dust payouts are refused');
+  ok(policy.shape(cfg, { withdrawalId: 'wdr_eth0000003', userRef: 'usr_one', chain: 'eth', to: 'bcrt1qxyz', payoutCents: 1700, amountCents: 2000 }).error, 'an address of the wrong chain is refused');
 }
 // ---- sanctions list parsing ----
 {

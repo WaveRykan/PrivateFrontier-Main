@@ -561,25 +561,11 @@ Bonus Tokens owner switch (owner decision, October 2026; `lib/promo.js` `feature
 Automatic crypto payouts (PROTOTYPE, test networks and sandbox money only; owner request, October 2026; design and setup: `privatefrontier-v2/docs/financial/AUTO_PAYOUTS.md`):
 - Two parts:
   - `privatefrontier-signer/`: a separate Node service. It holds (AWS KMS `ECC_SECG_P256K1`, non-exportable) or, for tests, generates (`local-test`) the keys of two dedicated payout wallets (USDT on Ethereum, Bitcoin P2WPKH), and signs only after its own checks.
-  - `lib/autoPayout.js` on the website: eligibility, owner approvals, the payout job. It broadcasts and verifies on its own nodes with `usdtCheck.check` / `btcCheck.checkClaim`. The website never holds a key.
+  - `lib/autoPayout.js` on the website: safety checks and the payout job. It broadcasts and verifies on its own nodes with `usdtCheck.check` / `btcCheck.checkClaim`. The website never holds a key.
 - **Mainnet is refused in code** (signer config, website `setupProblem`, the mainnet USDT contract). The website side also needs `sandbox.on()`. Turning real payouts on needs the owner's separate approval and a reviewed change.
-- **Limits** (owner's testing figures; enforced on both sides; the signer's environment can only lower them):
-
-  | Rule | Limit |
-  |---|---|
-  | Sent without approval | up to $25 |
-  | Never automatic | above $50 |
-  | Per player, 24 h | $50 |
-  | Site-wide, 24 h | $100 |
-  | Payout address | unchanged 24 h and paid before |
-  | Each payout wallet | up to $250 |
-
-- **The owner's approval** combines a fresh website two-step code with the signer's own TOTP code (`SIGNER_OWNER_TOTP_SECRET`, single use; 5 wrong codes lock approvals for 15 minutes). It is needed for:
-  - more than $25;
-  - a new or recent address, or a first payout to it;
-  - an address shared with another account;
-  - risk signals, money owed, or an unknown country.
-- **Blocked outright** (the owner cannot approve them): `cash.payoutBlocker`, a country without withdrawals, the OFAC sanctions list (`lib/sanctions.js`, and the signer's own copy; a stale list stops payouts).
+- **The flow** (owner decision, October 2026): a player requests a USDT or BTC withdrawal; TokenBlox's existing withdrawal rules decide whether it needs review (`cash.requestWithdrawal`, Withdrawals review, holds, limits); once approved it is sent automatically; the chain confirms it and the player sees the result. The prototype adds **no business rule of its own**: no amount or daily limits, no address waiting period, no first-payout or new-address approval, no signer approval codes, no required wallet funding. Do not add any without asking the owner.
+- **Not sent automatically** (the owner pays by hand or rejects, as today): `cash.payoutBlocker` (re-checked each run, so a lifted hold lets it go), a country whose rules no longer allow withdrawals, the OFAC sanctions list (`lib/sanctions.js`, and the signer's own copy), a payout address changed since the request, a TokenBlox wallet, a signer refusal. **Waits:** a stale sanctions list (fail closed), withdrawals paused, no BTC price, signer short of funds or fees too high.
+- **The signer's own checks** are technical only: HMAC authentication with replay protection, the stop state, sanctions, a valid non-TokenBlox address, the exact amount (BTC priced by the signer itself, 5% tolerance), one unresolved payout per chain, fee caps, funds.
 - **Never twice:**
   - each withdrawal owns one nonce or one set of coins, saved by the signer before signing; bumps and cancellations reuse it;
   - the same withdrawal id returns the same signed transaction, and other details are a conflict;
@@ -588,8 +574,9 @@ Automatic crypto payouts (PROTOTYPE, test networks and sandbox money only; owner
   - player cancel, staff review and manual starts are refused while `signing`.
 - **Money back** (`returnToPlayer`, owner) only when the website's nodes and the signer agree the slot was used by a cancellation or by a reverted transfer.
 - **STOP** (`/admin/finance/auto-payouts/stop`): no code, owner or withdrawal reviewer.
-- **ON:** owner, fresh code and reason, plus a signer code if the signer is stopped.
-- **The job trips itself** on a setup mismatch, a signer anomaly, a conflict, or an on-chain mismatch.
+- **ON:** owner, fresh code and reason; the job then starts a signer the website had stopped.
+- **Anomaly** (the signer's key used by a transaction it did not sign, a signature that does not check out): the signer stops and refuses `/v1/start` until `SIGNER_ACK_ANOMALY=<anomaly id>` is set on the signer service itself; the website trips while it refuses.
+- **The job trips itself** on a setup mismatch, a signer that refuses to start, a conflict, or an on-chain mismatch.
 - **Manual payouts are unchanged** and use separate wallets (checked).
 - Network fees are TokenBlox's cost (`expense:provider_fees`), and the Wallet says so.
 - `btc.addressProblem(address, network)` and `btcCheck.api(url, { minTip })` take a test network only when asked; their mainnet behaviour is unchanged.

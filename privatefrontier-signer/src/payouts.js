@@ -28,8 +28,8 @@ const MAX_ATTEMPTS = 6;
 class Refusal extends Error { constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); } }
 
 class Payouts {
-  constructor({ cfg, store, keys, chains, sanctions, totp, now = () => Date.now() }) {
-    Object.assign(this, { cfg, store, keys, chains, sanctions, totp, now });
+  constructor({ cfg, store, keys, chains, sanctions, now = () => Date.now() }) {
+    Object.assign(this, { cfg, store, keys, chains, sanctions, now });
     this.wallets = {};
   }
   get state() { return this.store.state; }
@@ -49,38 +49,32 @@ class Payouts {
     if (!this.state.stopped) { this.state.stopped = { at: new Date(this.now()).toISOString(), reason: String(reason || 'stopped').slice(0, 200), by }; this.store.save(); this.store.log('stopped', { reason: this.state.stopped.reason, by }); }
     return this.state.stopped;
   }
+  // Something the signer cannot explain (its key used elsewhere, a signature that does not match):
+  // it stops, and only the owner can start it again, from the signer's own environment
+  // (SIGNER_ACK_ANOMALY set to the anomaly's id), never from the website.
   anomaly(reason, detail = {}) {
-    this.state.anomalies = [...(this.state.anomalies || []), { at: new Date(this.now()).toISOString(), reason, ...detail }].slice(-50);
-    this.stop('anomaly: ' + reason, 'signer');
-    this.store.log('anomaly', { reason, ...detail });
+    const id = 'an_' + require('crypto').randomBytes(4).toString('hex');
+    this.state.anomalies = [...(this.state.anomalies || []), { id, at: new Date(this.now()).toISOString(), reason, ...detail }].slice(-50);
+    this.state.stopped = { at: new Date(this.now()).toISOString(), reason: 'anomaly: ' + reason, by: 'signer', anomalyId: id };
+    this.store.save();
+    this.store.log('anomaly', { id, reason, ...detail });
   }
-  // The owner's approval code: single use, at most 5 wrong codes in 15 minutes.
-  approve(code, nowMs) {
-    const recent = (this.state.codeFailures || []).filter((t) => nowMs - t < 15 * 60000);
-    if (recent.length >= 5) throw new Refusal('approval_locked', 'Too many wrong approval codes; try again in 15 minutes.');
-    const step = this.totp.verify(this.cfg.totpSecret, code, nowMs, 2);
-    if (step === null || (this.state.usedCodes || []).includes(step)) {
-      this.state.codeFailures = [...recent, nowMs]; this.store.save();
-      throw new Refusal('approval_invalid', step === null ? 'The approval code is wrong or expired.' : 'That approval code was already used.');
-    }
-    this.state.usedCodes = [...(this.state.usedCodes || []), step].slice(-100);
-    return step;
-  }
-  register({ userRef, chain, address }) {
-    if (!policy.REF.test(String(userRef || '')) || !this.cfg.chains[chain]) throw new Refusal('bad_request', 'userRef or chain is not valid');
-    let to; try { to = policy.normalizeAddress(this.cfg, chain, address); } catch (e) { throw new Refusal('bad_request', 'the address is not usable: ' + e.message); }
-    const key = policy.addrKey(chain, to), at = new Date(this.now()).toISOString();
-    const rec = this.state.addresses[key] || { firstSeenAt: at, users: {} };
-    if (!rec.users[userRef]) { rec.users[userRef] = at; this.state.addresses[key] = rec; this.store.save(); this.store.log('address_registered', { chain, userRef, address: to }); }
-    return { address: to, firstSeenAt: rec.users[userRef], sharedWith: Object.keys(rec.users).length - 1 };
+  // The website starts it again after its own stop; an anomaly stop needs the owner's acknowledgement
+  // in the signer's environment.
+  start() {
+    const s = this.state.stopped;
+    if (this.cfg.forcedStop) throw new Refusal('stopped', 'SIGNER_STOPPED is set in the signer\'s environment.');
+    if (s?.anomalyId && process.env.SIGNER_ACK_ANOMALY !== s.anomalyId) throw new Refusal('stopped', 'The signer stopped itself (' + s.reason + '). The owner must check it and set SIGNER_ACK_ANOMALY=' + s.anomalyId + ' on the signer service to start it again.');
+    this.state.stopped = null; this.store.save(); this.store.log('started_again', { was: s?.reason || null });
+    return { stopped: null };
   }
   view(p) {
     const last = p.attempts[p.attempts.length - 1];
-    return { withdrawalId: p.withdrawalId, chain: p.chain, state: p.state, to: p.to, payoutCents: p.payoutCents, sats: p.sats ?? null, units: p.units ?? null, slot: p.slot, approvedBy: p.approvedBy, attempts: p.attempts.map((a) => ({ kind: a.kind, txid: a.txid, raw: a.raw, fee: a.fee, at: a.at })), latest: last ? { kind: last.kind, txid: last.txid, raw: last.raw } : null, outcome: p.outcome || null, from: this.wallets[p.chain].address };
+    return { withdrawalId: p.withdrawalId, chain: p.chain, state: p.state, to: p.to, payoutCents: p.payoutCents, sats: p.sats ?? null, units: p.units ?? null, slot: p.slot, attempts: p.attempts.map((a) => ({ kind: a.kind, txid: a.txid, raw: a.raw, fee: a.fee, at: a.at })), latest: last ? { kind: last.kind, txid: last.txid, raw: last.raw } : null, outcome: p.outcome || null, from: this.wallets[p.chain].address };
   }
 
   // ---------------- new payout ----------------
-  async create(body, approvalCode) {
+  async create(body) {
     const nowMs = this.now();
     const req = policy.shape(this.cfg, body);
     if (req.error) throw new Refusal('bad_request', req.error);
@@ -95,21 +89,14 @@ class Payouts {
     if (req.chain === 'btc') { try { price = await chainLib.btcPriceCents(this.cfg, nowMs); } catch (e) { throw new Refusal('unavailable', 'BTC price: ' + chainLib.scrub(e)); } }
     const verdict = policy.evaluate({ cfg: this.cfg, state: this.state, req, nowMs, ownAddresses: this.ownAddresses(), sanctions: this.sanctions, btcPriceCents: price });
     if (verdict.refuse) { this.store.log('refused', { withdrawalId: req.withdrawalId, code: verdict.code, reason: verdict.refuse }); throw new Refusal(verdict.code, verdict.refuse); }
-    let approvedBy = 'auto', approvalStep = null;
-    if (verdict.needsApproval.length) {
-      if (!approvalCode) throw new Refusal('approval_required', 'The owner\'s approval code is needed: ' + verdict.needsApproval.join('; ') + '.', { reasons: verdict.needsApproval });
-      approvalStep = this.approve(approvalCode, nowMs); approvedBy = 'owner';
-    }
-    // Reserve the slot (saved before anything is signed). If that is refused, nothing was saved with
-    // the approval code, so it stays usable.
-    let slot;
-    try { slot = req.chain === 'eth' ? await this.reserveNonce() : await this.reserveCoins(req); } catch (e) { if (approvalStep !== null) this.state.usedCodes = this.state.usedCodes.filter((x) => x !== approvalStep); throw e; }
-    const p = { ...req, valueCents: verdict.valueCents, approvedBy, approvalStep, approvalReasons: verdict.needsApproval, createdAt: new Date(nowMs).toISOString(), slot, attempts: [], state: 'signing' };
+    // Reserve the slot (saved before anything is signed).
+    const slot = req.chain === 'eth' ? await this.reserveNonce() : await this.reserveCoins(req);
+    const p = { ...req, valueCents: verdict.valueCents, createdAt: new Date(nowMs).toISOString(), slot, attempts: [], state: 'signing' };
     if (req.chain === 'eth') p.units = (BigInt(req.payoutCents) * 10n ** BigInt(this.cfg.chains.eth.decimals - 2)).toString();
     if (price) p.btcPriceCents = price;
     this.state.payouts[req.withdrawalId] = p;
     this.store.save();
-    this.store.log('slot_reserved', { withdrawalId: p.withdrawalId, chain: p.chain, slot: p.chain === 'eth' ? { nonce: slot.nonce } : { inputs: slot.inputs.map((i) => i.txid + ':' + i.vout) }, approvedBy });
+    this.store.log('slot_reserved', { withdrawalId: p.withdrawalId, chain: p.chain, slot: p.chain === 'eth' ? { nonce: slot.nonce } : { inputs: slot.inputs.map((i) => i.txid + ':' + i.vout) } });
     this.crashPoint('after-slot');
     await this.signFirst(p);
     this.crashPoint('after-sign');
@@ -265,13 +252,12 @@ class Payouts {
     this.store.log('bumped', { withdrawalId: id, txid: a.txid, fee: a.fee });
     return this.view(p);
   }
-  // Uses the slot for a transaction that pays nobody (owner approval needed). Allowed while stopped:
-  // it can only take money away from a payout, never send it anywhere new.
-  async cancel(id, code) {
-    const p = this.get(id), nowMs = this.now();
+  // Uses the slot for a transaction back to the payout wallet itself (the owner asks on the
+  // website). Allowed while stopped: it can only stop money going out, never send it anywhere new.
+  async cancel(id) {
+    const p = this.get(id);
     if (p.state !== 'signed') throw new Refusal('refused', 'This payout is ' + p.state + '.');
     if (p.attempts.length >= MAX_ATTEMPTS + 2) throw new Refusal('refused', 'Too many transactions for this payout.');
-    this.approve(code, nowMs);
     const a = p.chain === 'eth' ? await this.ethAttempt(p, 'cancel') : await this.btcAttempt(p, 'cancel');
     p.attempts.push(a); this.store.save();
     this.store.log('cancel_signed', { withdrawalId: id, txid: a.txid });
@@ -285,7 +271,6 @@ class Payouts {
     if (outcome) {
       p.state = outcome.state; p.outcome = outcome; p.resolvedAt = new Date(this.now()).toISOString();
       if (p.chain === 'eth') this.state.nextNonce = Math.max(this.state.nextNonce ?? 0, p.slot.nonce + 1);
-      if (outcome.state === 'paid') this.state.paidAddresses[p.chain + ':' + p.userRef + ':' + p.to] = p.resolvedAt;
       this.store.save();
       this.store.log('resolved', { withdrawalId: id, state: outcome.state, txid: outcome.txid, confirmations: outcome.confirmations });
     }

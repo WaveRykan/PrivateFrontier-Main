@@ -1,8 +1,8 @@
 'use strict';
 // The signer's own records, in SIGNER_DATA_DIR (a volume of the signing service only; the website
 // never sees it):
-//   state.json   the payouts it signed (with the nonce or coins each one is tied to), registered
-//                addresses, used approval codes and the stop switch. Written whole through a temporary
+//   state.json   the payouts it signed (with the nonce or coins each one is tied to), the stop
+//                switch and anomalies. Written whole through a temporary
 //                file, flushed to disk and renamed, BEFORE any signature leaves the service: after a
 //                crash the signer finds every payout it ever signed and signs it again only with the
 //                same nonce or coins (so at most one version can ever be confirmed).
@@ -30,7 +30,7 @@ function writeAtomic(file, text) {
   try { const d = fs.openSync(path.dirname(file), 'r'); fs.fsyncSync(d); fs.closeSync(d); } catch {}
 }
 
-const EMPTY = () => ({ version: 1, payouts: {}, addresses: {}, paidAddresses: {}, usedCodes: [], codeFailures: [], stopped: null, nextNonce: null, anomalies: [] });
+const EMPTY = () => ({ version: 1, payouts: {}, stopped: null, nextNonce: null, anomalies: [] });
 
 class Store {
   constructor(dir) {

@@ -14,9 +14,14 @@ NOWPayments stays TokenBlox's only payment provider. No payout provider is added
 
 ## 1. What it does
 
-Approved withdrawals to a player's **USDT (Ethereum, ERC-20)** or **Bitcoin** address are sent automatically when every check passes. Everything else waits for the owner.
+The flow (owner decision, October 2026):
 
-Once the owner approves a waiting withdrawal, it is sent automatically. It still counts against the daily limits, and the signer checks it again.
+1. A player requests a **USDT (Ethereum, ERC-20)** or **Bitcoin** withdrawal.
+2. TokenBlox's **existing** withdrawal rules decide whether staff review it first (`cash.requestWithdrawal`, Withdrawals review, holds, limits, fees, country rules). The prototype adds no limit, waiting period or approval of its own.
+3. Once the withdrawal is approved, it is **sent automatically**.
+4. The blockchain confirms it, and the player sees the result with the transaction.
+
+Only what would be unsafe or unlawful to send is held back (section 5). Those withdrawals go to the owner, who pays them by hand or rejects them, as today.
 
 The manual USDT and BTC payout steps are unchanged, and they remain the fallback. They use separate wallets.
 
@@ -25,9 +30,9 @@ The manual USDT and BTC payout steps are unchanged, and they remain the fallback
 ```
  Player ──► Website (privatefrontier-v2)                     Payout signer (privatefrontier-signer)
             • existing withdrawal rules                      • separate service, private network only
-            • lib/autoPayout.js: eligibility,     HMAC-signed • holds or reaches the two payout keys
-              owner approvals, job              ───────────►  (AWS KMS, non-exportable)
-            • broadcasts, verifies on its own   ◄───────────  • its OWN checks, limits and records
+            • lib/autoPayout.js: safety checks, HMAC-signed • holds or reaches the two payout keys
+              the payout job                    ───────────►  (AWS KMS, non-exportable)
+            • broadcasts, verifies on its own   ◄───────────  • its OWN technical checks and records
               nodes (12 / 3 confirmations)      signed answer • signs; never broadcasts
             • books, audit, player status                     • its own chain reads (nonce, coins,
                  │                                              balances, outcome)
@@ -36,7 +41,7 @@ The manual USDT and BTC payout steps are unchanged, and they remain the fallback
 ```
 
 - **Website** (`lib/autoPayout.js`, `lib/sanctions.js`):
-  - decides which withdrawals may go out on their own;
+  - sends approved withdrawals, after its safety checks;
   - asks the signer;
   - broadcasts the signed transaction to its own nodes;
   - marks it paid only after its own on-chain check, using the existing verifiers `lib/usdtCheck.js` and `lib/btcCheck.js`.
@@ -98,9 +103,12 @@ The manual USDT and BTC payout steps are unchanged, and they remain the fallback
 
 ## 4. What the signer checks itself
 
-These checks use only the signer's own records and its own chain reads, so a website that is broken into still cannot exceed them.
+These are technical and legal protections only; the business rules (limits, review, approvals) are TokenBlox's existing withdrawal rules on the website. The checks use only the signer's own records and its own chain reads.
 
-- **Stop state:** nothing is signed while it is stopped, or while `SIGNER_STOPPED=1` is set. Only the owner's approval code starts it again.
+- **Authentication:** only requests signed with `SIGNER_API_SECRET` within 60 seconds, each nonce once; every answer is signed back.
+- **Stop state:** nothing is signed while it is stopped, or while `SIGNER_STOPPED=1` is set.
+  - After the website's own stop, the website starts it again when the owner turns automatic payouts on.
+  - After an **anomaly** (below) it starts again only once the owner has checked it and set `SIGNER_ACK_ANOMALY=<the anomaly's id>` on the signer service itself. The website cannot override this.
 - **Sanctions:**
   - it downloads its own copy of the OFAC SDN list;
   - a missing list, or one older than 48 hours, stops every payout;
@@ -108,55 +116,29 @@ These checks use only the signer's own records and its own chain reads, so a web
 - **Destination:**
   - a valid address for the configured network, checksum included;
   - never a TokenBlox payout wallet.
-- **Limits** (owner's testing-phase figures; the environment can lower them, never raise them, and the signer refuses to start otherwise):
-
-  | | |
-  |---|---|
-  | sent without the owner's code | up to **$25** |
-  | hard limit per payout, even with the code | **$50** |
-  | per player, rolling 24 hours | **$50** |
-  | across TokenBlox, rolling 24 hours | **$100** |
-
-  Every payout that is not proven void counts toward these totals.
-- **The owner's approval code** is needed for:
-  - more than $25;
-  - an address the signer first saw less than 24 hours ago, or never saw;
-  - the first payout to an address for that player;
-  - an address registered for more than one player.
-
-  This is a TOTP code from the signer's own secret (`SIGNER_OWNER_TOTP_SECRET`), kept in its own authenticator entry, separate from the website's two-step codes. Each code works once, and five wrong codes lock approvals for 15 minutes.
+- **Exact amount:** USDT is the exact payout in the token's units. For Bitcoin, the signer reads the BTC price from two public sources itself and refuses satoshis worth more than the dollars being paid (5% tolerance).
 - **One unresolved payout per chain:** a new payout is not signed until the previous one is final on the signer's own node.
 - **Idempotency:** the same withdrawal id always returns the same signed transaction. The same id with any different detail is refused as a conflict.
-- **Anomalies:** a nonce used, or a coin spent, by a transaction the signer did not sign stops the signer.
-- **Balances and fees:** it refuses before signing when the wallet lacks USDT, ETH for gas, or coins, or when fees are above `SIGNER_ETH_MAX_FEE_GWEI` (50) or `SIGNER_BTC_MAX_FEE_RATE` (50 sat/vB) / `SIGNER_BTC_MAX_FEE_SATS`. Nothing is reserved in that case.
+- **Anomalies:** a nonce used, or a coin spent, by a transaction the signer did not sign, or a signature that does not check out, stops the signer.
+- **Balances and fees:** it refuses before signing when the wallet lacks USDT, ETH for gas, or coins, or when fees are above `SIGNER_ETH_MAX_FEE_GWEI` (50) or `SIGNER_BTC_MAX_FEE_RATE` (50 sat/vB) / `SIGNER_BTC_MAX_FEE_SATS`. Nothing is reserved in that case; the payout waits.
 
 ## 5. What the website checks first
 
-Everything the existing withdrawal flow does still runs first (`cash.requestWithdrawal`, review, holds, limits, terms). Then the website applies three kinds of outcome.
+Everything the existing withdrawal flow does runs first and decides alone whether a withdrawal needs review (`cash.requestWithdrawal`, Withdrawals review, holds, limits, terms, fees). An approved withdrawal is then sent, except in these cases.
 
-**Blocked** (never automatic; the owner cannot approve it either; pay it by hand or reject it):
-- a payment hold, a restricted or banned account, or a risk signal after approval (`cash.payoutBlocker`);
-- more than $50;
-- the player's country of residence does not allow withdrawals;
+**Not sent automatically** (the owner gets one alert; pay it by hand or reject it in Withdrawals, as today):
+- the existing re-check before any payout starts (`cash.payoutBlocker`): a payment hold, a restricted or banned account, or a risk signal after approval. When it clears (for example the hold is lifted), the withdrawal is looked at again and sent;
+- the country rules (Admin → Countries) no longer allow withdrawals in the player's country of residence;
 - the address is on the sanctions list;
-- the address is a TokenBlox wallet.
+- the payout address was removed or changed since the request;
+- the address is a TokenBlox wallet;
+- the signer refused it (a conflict or an invalid request).
 
-**Waits for the owner:**
-- more than $25;
-- the address set less than 24 hours ago;
-- the first payout to this address;
-- another account uses the address;
-- risk signals in the last 30 days;
-- money owed to TokenBlox;
-- no recorded country of residence.
-
-**Waits on its own** (retried every run):
-- the daily limits;
-- a stale sanctions list;
-- withdrawals paused;
+**Waits and is retried every run:**
+- a stale sanctions list (fail closed);
+- withdrawals paused (`cash.exitOpen`);
+- the Bitcoin price not available;
 - the signer refusing for funds, fees or availability.
-
-The owner gets one alert for each such reason.
 
 ## 6. Never two payments
 
@@ -200,11 +182,11 @@ The money moves to `payout:in_flight` (`cash.markProcessing`) only once a signed
   - payouts already sent keep being checked, and cancellations still work.
 - **Automatic stops** ("tripped"):
   - a setup mismatch (signer network, wallets or token differ from the website's pinned values);
-  - a signer anomaly;
+  - a signer that is stopped and refuses to start (an anomaly not yet acknowledged);
   - a signing conflict;
   - a transaction that does not match on chain.
-- **ON** needs the owner, a fresh two-step code and a reason. If the signer is stopped, the owner also enters a signer approval code.
-- **The signer** also stops on its own `SIGNER_STOPPED=1` variable. The website cannot override that.
+- **ON** needs the owner, a fresh two-step code and a reason. If the website had stopped the signer, it is started again on the next run.
+- **The signer** also stops on its own `SIGNER_STOPPED=1` variable, and after an anomaly until `SIGNER_ACK_ANOMALY` is set. The website cannot override either.
 - **Manual payouts** stay exactly as they are and use their own wallets (`PAYOUT_FROM_ADDRESS`, `PAYOUT_BTC_FROM_ADDRESSES`). The automatic wallets must be different; this is checked.
 
 ## 9. What the player sees
@@ -217,8 +199,8 @@ The money moves to `payout:in_flight` (`cash.markProcessing`) only once a signed
   4. "sent, waiting for network confirmations (n of 12)", with the transaction;
   5. paid, with the transaction link.
 - Two notifications: "on its way" when broadcast, and the existing "Withdrawal sent" once paid.
-- Internal reasons (limits, risk, sanctions, signer messages) are never shown to players.
-- While automatic payouts are on, "How withdrawals work" says that withdrawals passing every check are sent automatically and others are reviewed first.
+- Internal reasons (risk, sanctions, signer messages) are never shown to players.
+- While automatic payouts are on, "How withdrawals work" says that some requests are reviewed first and approved withdrawals are sent automatically.
 
 ## 10. Configuration
 
@@ -226,13 +208,12 @@ The money moves to `payout:in_flight` (`cash.markProcessing`) only once a signed
 |---|---|
 | `SIGNER_NETWORK` | `testnet` or `regtest` (mainnet refused) |
 | `SIGNER_API_SECRET` | 32+ random characters, shared with the website only |
-| `SIGNER_OWNER_TOTP_SECRET` | from `scripts/new-approval-secret.js`, made on the owner's own computer |
 | `SIGNER_KEY_BACKEND` | `aws-kms` (`AWS_REGION`, `SIGNER_KMS_ETH_KEY_ID`, `SIGNER_KMS_BTC_KEY_ID`, credentials limited to Sign/GetPublicKey) or `local-test` |
 | `SIGNER_ETH_RPC_URL`, `SIGNER_USDT_CONTRACT` | its own Ethereum node and the test token |
 | `SIGNER_BTC_API_URL` | its own Esplora API |
 | `SIGNER_ETH_ADDRESS`, `SIGNER_BTC_ADDRESS` | expected wallet addresses (it refuses to start if the key does not match) |
 | `SIGNER_HOST`, `SIGNER_PORT`, `SIGNER_DATA_DIR` | private address; data on a volume |
-| optional | lower limits, fee caps, `SIGNER_STOPPED=1` |
+| optional | fee caps, `SIGNER_STOPPED=1`, `SIGNER_ACK_ANOMALY` (only after checking an anomaly) |
 
 | Website | |
 |---|---|
@@ -244,15 +225,13 @@ The money moves to `payout:in_flight` (`cash.markProcessing`) only once a signed
 ## 11. Funding the payout wallets
 
 1. **Make the keys.** Each wallet is a KMS key made by the owner in AWS. The website and the signer only ever learn the public address.
-2. **Top up by hand.** The owner sends funds from TokenBlox's main holdings (cold storage, never connected to the servers). Nothing in TokenBlox can ever pull money from there.
-3. **Amounts for the testing phase:**
-   - **$150 per wallet** to start, **$250 at most**;
-   - the USDT wallet also needs a little ETH for gas.
-4. **Alerts:** the website alerts the owner once a day when a wallet is below $50 or above $250. A shortage makes payouts wait; it never sends a partial amount.
+2. **Top up by hand.** The owner sends funds from TokenBlox's main holdings (cold storage, never connected to the servers). Nothing in TokenBlox can ever pull money from there. How much each wallet holds is the owner's decision; nothing in the code requires an amount.
+3. The USDT wallet also needs a little ETH for gas.
+4. **Shortage:** a wallet without enough funds makes payouts wait (the owner is told); it never sends a partial amount. Admin → Finance shows both balances.
 5. **Bitcoin housekeeping:** combine many small coins now and then; one transaction to itself is enough.
 6. **Record keeping:** record each top-up with its transaction id. Before real use, the two wallets join the reserve check (`lib/holdings.js`). Test-network coins are never counted.
 
-**The float is the worst-case loss.** If everything else failed, an attacker could take at most what the two wallets hold ($250 each during testing), and the daily limits slow even that.
+**The float is the worst-case loss.** If the protections in sections 2–6 all failed, an attacker could take at most what the two payout wallets hold. Keeping only what the next days' payouts need in them is the main limit on that loss.
 
 ## 12. Tests
 
@@ -260,10 +239,10 @@ All of them use fake coins on local chains; nothing leaves the machine.
 
 | Suite | Checks | What |
 |---|---|---|
-| `privatefrontier-signer` `test/unit.js` | 62 | Test vectors and rules: BIP-143, BIP-173/350, AWS SigV4 and RFC 6238 vectors, EIP-1559 round trip, low-S folding, config refusals (mainnet, ceilings), the policy rules |
-| `test/api.js` | 64 | The real signer process against the strict chain stand-in. Covers: authentication, replay, signed answers, approvals (single use, lockout), retries and concurrency, conflicts, one-per-chain, limits, sanctions (listed, stale), KMS stand-in, fee bump, cancellation, stop/start, anomaly, funds, fees, crashes after the slot and after signing, a second copy refused, secrets absent from files |
+| `privatefrontier-signer` `test/unit.js` | 44 | Test vectors and rules: BIP-143, BIP-173/350, AWS SigV4 vectors, EIP-1559 round trip, low-S folding, config refusals (mainnet), the policy rules |
+| `test/api.js` | 55 | The real signer process against the strict chain stand-in. Covers: authentication, replay, signed answers, a new address and a $100 payout signed at once, retries and concurrency, conflicts, one-per-chain, sanctions (listed, stale), a wrong Bitcoin amount, KMS stand-in, fee bump, cancellation, stop/start, an anomaly that only `SIGNER_ACK_ANOMALY` clears, funds, fees, crashes after the slot and after signing, a second copy refused, secrets absent from files |
 | `test/nodes.js` (optional) | 60 | **Bitcoin Core 27.1 regtest** accepts payouts to P2WPKH, Taproot, P2PKH and P2SH, the RBF bump and the cancellation, plus crash recovery. **ganache (EVM)** runs the compiled test token: payout, bump replacing it, on-chain revert, cancellation, key used outside (signer stops). The website's own verifiers agree on both chains. |
-| `privatefrontier-v2` `npm run test:autopayout` | 88 | The website end to end with the real signer process (sections A–I in the file) |
+| `privatefrontier-v2` `npm run test:autopayout` | 84 | The website end to end with the real signer process (sections A–I in the file): approved → sent, the existing review deciding, holds, closed countries, sanctions, changed addresses, never twice, STOP/ON, anomaly acknowledgement, cancellation, revert, Bitcoin, what each side sees |
 
 ## 13. Operating costs (estimates; confirm before budgeting)
 
@@ -271,29 +250,27 @@ All of them use fake coins on local chains; nothing leaves the machine.
 |---|---|
 | AWS KMS, 2 keys | about $1 per key per month, plus about $0.15 per 10,000 signing requests: about **$2 a month** at this volume (no free tier for asymmetric keys) |
 | Signer service on Railway | a small always-on Node service with a 1 GB volume: a few dollars a month |
-| Ethereum / Bitcoin APIs | free tiers (Alchemy or Infura; mempool.space and blockstream.info) are enough at $100 a day; paid plans from about $50 a month if limits are hit |
+| Ethereum / Bitcoin APIs | free tiers (Alchemy or Infura; mempool.space and blockstream.info) are enough at low volume; paid plans from about $50 a month if limits are hit |
 | Network fees (paid by TokenBlox) | **USDT:** about 45,000–65,000 gas per transfer, roughly $0.10–$5 depending on gas price. **Bitcoin:** about 140 vB per payout, roughly $0.30–$5 depending on the fee rate. Covered by the $2 + 5% withdrawal fee in most cases; a loss on one payout alerts the owner (existing rule). |
 | Test networks | free (faucets) |
 
 ## 14. Risks that remain
 
-- **Website compromise.** It can request payouts up to the signer's limits ($25 automatic, $50 a day per player, $100 a day overall) to addresses it registered more than 24 hours earlier *and* that the signer has already paid. Any new address needs the owner's signer code. Losses are capped by the float.
-- **Owner code relay.** A compromised website could show the owner a different payout than the one the code approves. The signer code is not bound to the payout details. Mitigations: the $50 cap, the float, and one approval per code. A later upgrade would show the payout details on the signer's own approval page or device.
+- **Website compromise.** Without limits of its own in the signer, an attacker in full control of the website (and its `SIGNER_API_SECRET`) could ask the signer to pay any address that is valid and not sanctioned, one payout per chain at a time, until the payout wallets are empty. The signer still never signs a wrong amount for a request, never pays the same withdrawal twice, and stops on anything it did not sign. Mitigations: the private network (the signer has no public address), the small float, every payout in the audit log and on chain, and STOP. An optional signer-side ceiling per payout or per day would cap this further; it is not built, because it would be a new business rule (owner decision).
 - **Signer compromise.** The service and its AWS credentials could sign anything within the wallet balance. Mitigations: KMS keys (not stealable, every use logged), a small float, a private network, and the owner's alerts.
 - **Chain data.** A malicious or broken node can only delay payouts. Confirmations are required on the website's nodes, and the signer also uses its own.
-- **Operational.** Ethereum fee spikes, Bitcoin coin fragmentation, and USDT freezing an address (the payout reverts and is returned). The sanctions list download can fail; payouts then stop rather than continue.
-- **Throughput.** One payout per chain at a time, by design: about 3 minutes per USDT payout and 30 minutes per Bitcoin payout. That is enough at $100 a day.
+- **Operational.** Ethereum fee spikes, Bitcoin coin fragmentation, and USDT freezing an address (the payout reverts and is returned). The sanctions list download can fail; payouts then wait rather than continue.
+- **Throughput.** One payout per chain at a time, by design: about 3 minutes per USDT payout and 30 minutes per Bitcoin payout.
 - **Legal.** Automatic sending, sanctions screening and the wording of the withdrawal terms need a lawyer's review before real use. The terms are unchanged by this prototype, and they still say withdrawals are processed manually.
 
 ## 15. Before moving beyond testing (owner)
 
 1. Approve this design (or ask for changes), including KMS or another managed-key option.
 2. Create an AWS account (or GCP project) and two `ECC_SECG_P256K1` signing keys, plus an IAM user or role limited to `kms:Sign` and `kms:GetPublicKey` on them.
-3. Make the signer approval secret on your own computer (`node privatefrontier-signer/scripts/new-approval-secret.js`) and add it to an authenticator app.
-4. Create a separate Railway service for the signer:
+3. Create a separate Railway service for the signer:
    - no public domain;
    - a 1 GB volume for `SIGNER_DATA_DIR`;
    - its variables set in Railway, never in chat or GitHub.
-5. Get API endpoints for Sepolia and Bitcoin testnet (two Esplora providers); the signer should use a different provider from the website.
-6. Fund the test wallets with faucet coins and a test USDT token; run on the test networks; review the results.
-7. Then, separately: a reviewed change to allow mainnet, real funding of $150 per wallet, the terms update, and a lawyer's review.
+4. Get API endpoints for Sepolia and Bitcoin testnet (two Esplora providers); the signer should use a different provider from the website.
+5. Fund the test wallets with faucet coins and a test USDT token; run on the test networks; review the results.
+6. Then, separately: a reviewed change to allow mainnet, real funding (the amount is the owner's choice), the terms update, and a lawyer's review.

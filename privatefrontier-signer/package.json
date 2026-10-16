@@ -6,7 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check scripts/new-approval-secret.js && node --check src/server.js && node --check src/config.js && node --check src/auth.js && node --check src/store.js && node --check src/policy.js && node --check src/keys.js && node --check src/ecdsa.js && node --check src/btc.js && node --check src/eth.js && node --check src/chain.js && node --check src/sanctions.js && node --check src/payouts.js && node --check src/totp.js && node --check src/sigv4.js",
+    "check": "node --check src/server.js && node --check src/config.js && node --check src/auth.js && node --check src/store.js && node --check src/policy.js && node --check src/keys.js && node --check src/ecdsa.js && node --check src/btc.js && node --check src/eth.js && node --check src/chain.js && node --check src/sanctions.js && node --check src/payouts.js && node --check src/sigv4.js",
     "test": "npm run check && node test/unit.js && node test/api.js",
     "test:nodes": "node test/nodes.js"
   },

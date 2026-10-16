@@ -9,7 +9,6 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const auth = require('../../src/auth');
-const totp = require('../../src/totp');
 const sigv4 = require('../../src/sigv4');
 const { secp256k1 } = require('@noble/curves/secp256k1');
 const tc = require('./testchain');
@@ -95,9 +94,8 @@ async function world({ backend = 'local-test', sanctioned = ['0x' + '5a'.repeat(
   const net = await tc.serve({ bitcoin, ethereum, sanctionsCsv: tc.sanctionsCsv(sanctioned) });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tbx-signer-'));
   const secret = crypto.randomBytes(24).toString('hex');
-  const totpSecret = totp.newSecret();
   const env = {
-    SIGNER_NETWORK: 'regtest', SIGNER_PORT: '0', SIGNER_API_SECRET: secret, SIGNER_OWNER_TOTP_SECRET: totpSecret,
+    SIGNER_NETWORK: 'regtest', SIGNER_PORT: '0', SIGNER_API_SECRET: secret,
     SIGNER_KEY_BACKEND: backend, SIGNER_DATA_DIR: dir, SIGNER_TEST_CLOCK: '1', SIGNER_TEST_LOCK_STALE_MS: '1500',
     SIGNER_SANCTIONS_URL: net.url + '/sanctions.csv', SIGNER_PRICE_TEST_BASE: net.url + '/price',
     ...(chains.includes('eth') ? { SIGNER_ETH_RPC_URL: net.url + '/eth-signer', SIGNER_ETH_CHAIN_ID: '31337', SIGNER_USDT_CONTRACT: ethereum.contract } : {}),
@@ -110,8 +108,7 @@ async function world({ backend = 'local-test', sanctioned = ['0x' + '5a'.repeat(
     Object.assign(env, { AWS_REGION: creds.region, AWS_ACCESS_KEY_ID: creds.accessKeyId, AWS_SECRET_ACCESS_KEY: creds.secretAccessKey, SIGNER_KMS_ENDPOINT: kms.url + '/', SIGNER_KMS_ETH_KEY_ID: 'key-eth', SIGNER_KMS_BTC_KEY_ID: 'key-btc' });
   }
   Object.assign(env, over);
-  const code = (ms = Date.now()) => totp.hotp(totp.base32Decode(totpSecret), Math.floor(ms / 30000));
-  return { bitcoin, ethereum, net, dir, secret, totpSecret, env, kms, code };
+  return { bitcoin, ethereum, net, dir, secret, env, kms };
 }
 
 module.exports = { call, spawnSigner, kmsStandIn, world, SIGNER };

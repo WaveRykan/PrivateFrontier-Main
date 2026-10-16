@@ -55,7 +55,7 @@ async function bitcoinHalf(bin) {
   const mine = (n) => rpc('generatetoaddress', [n, mineTo]);
   await mine(101);
   const esplora = await adapter(rpc);
-  const w = await H.world({ chains: ['btc'], over: { SIGNER_BTC_API_URL: esplora.url, SIGNER_SANCTIONS_MAX_AGE_HOURS: '168' } });
+  const w = await H.world({ chains: ['btc'], over: { SIGNER_BTC_API_URL: esplora.url } });
   let s = await H.spawnSigner(w.env);
   let clock = Date.now();
   const tick = (ms = 31000) => (clock += ms);
@@ -66,10 +66,9 @@ async function bitcoinHalf(bin) {
   for (let i = 0; i < 3; i++) await rpc('sendtoaddress', [hot, 0.002], 'funder');
   await mine(1);
   const players = { p2wpkh: await rpc('getnewaddress', ['', 'bech32'], 'funder'), p2tr: await rpc('getnewaddress', ['', 'bech32m'], 'funder'), p2pkh: await rpc('getnewaddress', ['', 'legacy'], 'funder'), p2sh: await rpc('getnewaddress', ['', 'p2sh-segwit'], 'funder') };
-  for (const a of Object.values(players)) await C('POST', '/v1/addresses', { userRef: 'usr_nodes', chain: 'btc', address: a });
   let n = 0;
   const wid = () => 'wdr_' + String(++n).padStart(16, '0');
-  const pay = async (to, sats, opts = {}) => { tick(); const r = await C('POST', '/v1/payouts', { withdrawalId: opts.id || wid(), userRef: 'usr_nodes', chain: 'btc', to, payoutCents: 1000, amountCents: 1200, sats, ...(opts.code === false ? {} : { approvalCode: w.code(clock) }) }); return r; };
+  const pay = async (to, sats, opts = {}) => { tick(); const r = await C('POST', '/v1/payouts', { withdrawalId: opts.id || wid(), userRef: 'usr_nodes', chain: 'btc', to, payoutCents: 1000, amountCents: 1200, sats }); return r; };
   const received = async (txid, address) => { const t = await rpc('getrawtransaction', [txid, 1]); return t.vout.filter((o) => o.scriptPubKey.address === address).reduce((a, o) => a + Math.round(o.value * 1e8), 0); };
   const websiteBtc = fs.existsSync(path.join(WEBSITE, 'btcCheck.js')) ? require(path.join(WEBSITE, 'btcCheck.js')) : null;
   // Pays every address type; Bitcoin Core accepts each transaction.
@@ -90,11 +89,9 @@ async function bitcoinHalf(bin) {
       eq(v.state, 'verified', type + ': the website\'s verifier (btcCheck.checkClaim) agrees: ' + v.reason);
     }
   }
-  // A day later (the 24-hour totals have rolled over).
-  tick(25 * 3600000);
   // Fee bump (RBF) with the same coins: Bitcoin Core replaces the first transaction.
-  const r1 = await pay(players.p2wpkh, 15000, { code: false });
-  eq(r1.status, 200, 'second payout to a paid address older than 24 h: no code needed (' + (r1.json.approvedBy || r1.json.message) + ')');
+  const r1 = await pay(players.p2wpkh, 15000);
+  eq(r1.status, 200, 'another payout signed (' + (r1.json.message || r1.json.state) + ')');
   await rpc('sendrawtransaction', [r1.json.latest.raw]);
   tick(11 * 60000);
   const b1 = await C('POST', '/v1/payouts/' + r1.json.withdrawalId + '/bump');
@@ -108,11 +105,11 @@ async function bitcoinHalf(bin) {
   let orig = null; try { orig = await rpc('getrawtransaction', [r1.json.latest.txid === bid ? 'x' : r1.json.attempts[0].txid, 1]); } catch {}
   ok(!orig || !orig.blockhash, 'the replaced transaction can never be confirmed');
   // Cancellation: same coins back to the payout wallet; the player gets nothing.
-  const c1 = await pay(players.p2tr, 14000, { code: false });
+  const c1 = await pay(players.p2tr, 14000);
   await rpc('sendrawtransaction', [c1.json.latest.raw]);
   tick();
-  const x1 = await C('POST', '/v1/payouts/' + c1.json.withdrawalId + '/cancel', { approvalCode: w.code(clock) });
-  eq(x1.status, 200, 'cancellation signed with the owner\'s code');
+  const x1 = await C('POST', '/v1/payouts/' + c1.json.withdrawalId + '/cancel');
+  eq(x1.status, 200, 'cancellation signed');
   const xid = await rpc('sendrawtransaction', [x1.json.latest.raw]);
   const xt = await rpc('getrawtransaction', [xid, 1]);
   ok(xt.vout.every((o) => o.scriptPubKey.address === hot), 'the cancellation pays only the payout wallet');
@@ -122,13 +119,13 @@ async function bitcoinHalf(bin) {
   await s.stop();
   s = await H.spawnSigner({ ...w.env, SIGNER_TEST_CRASH: 'after-slot' });
   const crashId = wid();
-  const dead = await pay(players.p2pkh, 13000, { id: crashId, code: false }).catch((e) => ({ error: e.message }));
+  const dead = await pay(players.p2pkh, 13000, { id: crashId }).catch((e) => ({ error: e.message }));
   ok(dead.error || dead.status >= 500, 'the signer died after saving the slot (as in a power cut)');
   await new Promise((r) => (s.proc.exitCode !== null ? r() : s.proc.once('exit', r)));
   const saved = JSON.parse(fs.readFileSync(path.join(w.dir, 'state.json'), 'utf8')).payouts[crashId];
   ok(saved && saved.state === 'signing' && saved.slot.inputs.length, 'the slot was on disk before anything was signed');
   s = await H.spawnSigner(w.env);
-  const again = await pay(players.p2pkh, 13000, { id: crashId, code: false });
+  const again = await pay(players.p2pkh, 13000, { id: crashId });
   eq(again.status, 200, 'the same request after the restart is signed');
   eq(JSON.stringify(again.json.slot.inputs.map((i) => i.txid + ':' + i.vout)), JSON.stringify(saved.slot.inputs.map((i) => i.txid + ':' + i.vout)), 'with exactly the coins reserved before the crash');
   ok((await rpc('testmempoolaccept', [[again.json.latest.raw]]))[0].allowed, 'and Bitcoin Core accepts it');
@@ -153,7 +150,7 @@ async function ethereumHalf(ganacheDir) {
   const word = (v) => BigInt(v).toString(16).padStart(64, '0');
   const callAs = async (data) => { const h = await rpc('eth_sendTransaction', [{ from: deployer, to: contract, data, gas: '0x30d40' }]); return rpc('eth_getTransactionReceipt', [h]); };
   const balanceOf = async (a) => BigInt(await rpc('eth_call', [{ to: contract, data: '0x70a08231' + word(a) }, 'latest']));
-  const w = await H.world({ chains: ['eth'], over: { SIGNER_ETH_RPC_URL: url, SIGNER_ETH_CHAIN_ID: '31337', SIGNER_USDT_CONTRACT: contract, SIGNER_SANCTIONS_MAX_AGE_HOURS: '168' } });
+  const w = await H.world({ chains: ['eth'], over: { SIGNER_ETH_RPC_URL: url, SIGNER_ETH_CHAIN_ID: '31337', SIGNER_USDT_CONTRACT: contract } });
   const s = await H.spawnSigner(w.env);
   let clock = Date.now();
   const tick = (ms = 31000) => (clock += ms);
@@ -163,10 +160,9 @@ async function ethereumHalf(ganacheDir) {
   await rpc('eth_sendTransaction', [{ from: deployer, to: hot, value: '0x' + (10n ** 18n).toString(16) }]);
   eq(await balanceOf(hot), 150000000n, 'the payout wallet holds 150 test USDT');
   const player = '0x' + crypto.randomBytes(20).toString('hex');
-  await C('POST', '/v1/addresses', { userRef: 'usr_nodes', chain: 'eth', address: player });
   const mine = async (k) => { for (let i = 0; i < k; i++) await rpc('evm_mine'); };
   let n = 0;
-  const pay = async (cents, opts = {}) => { tick(); return C('POST', '/v1/payouts', { withdrawalId: 'wdr_e' + String(++n).padStart(15, '0'), userRef: 'usr_nodes', chain: 'eth', to: player, payoutCents: cents, amountCents: cents + 300, ...(opts.code === false ? {} : { approvalCode: w.code(clock) }) }); };
+  const pay = async (cents, opts = {}) => { tick(); return C('POST', '/v1/payouts', { withdrawalId: 'wdr_e' + String(++n).padStart(15, '0'), userRef: 'usr_nodes', chain: 'eth', to: player, payoutCents: cents, amountCents: cents + 300 }); };
   const usdt = fs.existsSync(path.join(WEBSITE, 'usdtCheck.js')) ? require(path.join(WEBSITE, 'usdtCheck.js')) : null;
   // A payout, executed by the EVM.
   const p1 = await pay(1700);
@@ -184,10 +180,9 @@ async function ethereumHalf(ganacheDir) {
     eq(v.state, 'verified', 'the website\'s verifier (usdtCheck.check) agrees on the real receipt: ' + v.reason);
   }
   // Fee bump: the miner is paused, the bump replaces the payout in the pool, only one is mined.
-  tick(25 * 3600000);
   await rpc('miner_stop');
-  const p2 = await pay(1500, { code: false });
-  eq(p2.status, 200, 'second payout to a paid, 24 h old address: no code needed');
+  const p2 = await pay(1500);
+  eq(p2.status, 200, 'second payout signed');
   await rpc('eth_sendRawTransaction', [p2.json.latest.raw]);
   tick(11 * 60000);
   const b2 = await C('POST', '/v1/payouts/' + p2.json.withdrawalId + '/bump');
@@ -199,8 +194,7 @@ async function ethereumHalf(ganacheDir) {
   eq(await balanceOf(player), 32000000n, 'the player received the second payout exactly once (17 + 15 USDT)');
   eq((await C('POST', '/v1/payouts/' + p2.json.withdrawalId + '/sync')).json.outcome.txid, b2.json.latest.txid, 'recorded as paid by the bump');
   // A transfer that reverts on chain (the token freezes the player, like USDT's blacklist).
-  tick(24 * 3600000);
-  const p3 = await pay(1000, { code: false });
+  const p3 = await pay(1000);
   eq(p3.status, 200, 'third payout signed (' + (p3.json.message || p3.json.state) + ')');
   await callAs('0x' + sel('freeze(address,bool)') + word(player) + word(1));
   const h3 = await rpc('eth_sendRawTransaction', [p3.json.latest.raw]).catch((e) => e.message);
@@ -212,10 +206,10 @@ async function ethereumHalf(ganacheDir) {
   await callAs('0x' + sel('freeze(address,bool)') + word(player) + word(0));
   // Cancellation: same nonce, 0 ETH to itself.
   await rpc('miner_stop');
-  const p4 = await pay(1000, { code: false });
+  const p4 = await pay(1000);
   await rpc('eth_sendRawTransaction', [p4.json.latest.raw]);
   tick();
-  const x4 = await C('POST', '/v1/payouts/' + p4.json.withdrawalId + '/cancel', { approvalCode: w.code(clock) });
+  const x4 = await C('POST', '/v1/payouts/' + p4.json.withdrawalId + '/cancel');
   eq(x4.status, 200, 'cancellation signed');
   await rpc('eth_sendRawTransaction', [x4.json.latest.raw]);
   await rpc('miner_start'); await mine(13);
@@ -227,7 +221,7 @@ async function ethereumHalf(ganacheDir) {
   const t = { chainId: 31337n, nonce: BigInt(nonce), maxPriorityFeePerGas: 1000000000n, maxFeePerGas: 50000000000n, gas: 21000n, to: hot, value: 0n, data: Buffer.alloc(0) };
   const sig = secp256k1.sign(eth.signingHash(t), Uint8Array.from(Buffer.from(key, 'hex')), { lowS: true });
   await rpc('eth_sendRawTransaction', ['0x' + eth.encodeSigned(t, { yParity: sig.recovery, r: sig.r, s: sig.s }).toString('hex')]);
-  const p5 = await pay(1000, { code: false });
+  const p5 = await pay(1000);
   eq([p5.status, p5.json.error], [423, 'stopped'], 'a nonce used outside the signer stops it');
   ok((await C('GET', '/v1/health')).json.stopped, 'and it stays stopped until the owner looks');
   await s.stop(); w.net.server.close(); await g.close();

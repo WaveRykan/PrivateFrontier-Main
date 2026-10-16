@@ -10,18 +10,19 @@
 // Every existing withdrawal rule still applies first (cash.requestWithdrawal, review, holds, limits,
 // country rules, payoutBlocker); manual payouts stay available as the fallback.
 //
-// Sent automatically only when ALL of these hold (otherwise the withdrawal waits for the owner):
-//   - automatic payouts are on (owner switch, Admin → Finance) and nothing tripped them;
-//   - the withdrawal is $25 or less; the player's automatic payouts stay within $50 in 24 hours and
-//     the site's within $100 (owner's testing limits; above $50 a payout is never automatic);
-//   - the payout address has been unchanged for 24 hours, was paid successfully before for this
-//     player, and no other account uses it;
-//   - no payment hold, no restriction, no risk signal in 30 days, nothing owed to TokenBlox;
-//   - the player's country of residence allows withdrawals and the address is not on the sanctions
-//     list (lib/sanctions.js; a stale list stops everything).
-// The owner can approve a withdrawal that waits (fresh two-step code plus the signer's own approval
-// code); it is then sent automatically, still within the limits. The signer checks every payout
-// again with its own records and limits.
+// The flow (owner decision, October 2026): the player requests a BTC or USDT withdrawal; TokenBlox's
+// existing withdrawal rules decide whether it needs review (cash.requestWithdrawal, Withdrawals
+// review, holds); once it is approved it is sent automatically; the chain confirms it and the player
+// sees the result. This module adds no business rule of its own. It only refuses what would be unsafe
+// or unlawful to send, and those go to the owner as before (pay by hand or reject):
+//   - automatic payouts switched off or stopped (owner switch, Admin → Finance; or tripped);
+//   - cash.payoutBlocker (the existing re-check: payment hold, restricted account, a risk signal
+//     after approval) and withdrawals paused (cash.exitOpen);
+//   - the payout address changed since the request, or is a TokenBlox wallet;
+//   - the country rules (Admin → Countries) no longer allow withdrawals in the player's country;
+//   - the address on the OFAC sanctions list (lib/sanctions.js; a stale list makes payouts wait).
+// The signer (a separate service) checks the request again technically: its own authentication,
+// the exact amount, the sanctions list, one payout per nonce or coin set, fee caps.
 //
 // Never two payments: the signer ties each withdrawal to one nonce (USDT) or one set of coins
 // (Bitcoin) before signing, so every transaction for it (payout, fee bump, cancellation) conflicts
@@ -39,7 +40,6 @@
 const crypto = require('crypto');
 const { now, audit, notify } = require('./store');
 
-const LIMITS = Object.freeze({ autoTxCents: 2500, maxTxCents: 5000, playerDayCents: 5000, siteDayCents: 10000, addressAgeMs: 24 * 3600000, walletMaxCents: 25000, walletLowCents: 5000 });
 const CHAINS = { eth: { provider: 'manual_usdt', asset: 'USDT', label: 'USDT (ERC-20)' }, btc: { provider: 'manual_btc', asset: 'BTC', label: 'Bitcoin' } };
 const NETWORKS = {
   testnet: { name: 'testnet', label: 'Test networks (Bitcoin testnet, Ethereum Sepolia)', eth: { chainId: '0xaa36a7', explorer: 'https://sepolia.etherscan.io/tx/' }, btc: { net: 'testnet', explorer: 'https://mempool.space/testnet/tx/', minTip: 1 } },
@@ -48,8 +48,6 @@ const NETWORKS = {
 const BUMP_AFTER_MS = { eth: 20 * 60000, btc: 2 * 3600000 };
 const MAX_ATTEMPTS = 4;
 const STUCK_ALERT_MS = 6 * 3600000;
-const CODE_TTL_MS = 2 * 60000;
-const DAY = 86400000;
 const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const on = (v) => /^(1|true|yes)$/i.test(String(v || '').trim());
 const env = (k) => String(process.env[k] || '').trim();
@@ -107,16 +105,15 @@ const alert = (db, type, title, text) => require('./economy').alertOwners(db, 'f
 const cleanReason = (r) => String(r || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300);
 const isOwner = (u) => require('./roles').isOwner(u);
 
-// Turning automatic payouts ON: the owner, a fresh two-step code (the route) and a reason. An
-// optional signer approval code starts the signer again if it was stopped.
-function switchOn(db, actor, reason, { signerCode = '' } = {}, nowMs = Date.now()) {
+// Turning automatic payouts ON: the owner, a fresh two-step code (the route) and a reason. If the
+// website had stopped the signer, the next run starts it again; a signer that stopped itself (an
+// anomaly) can only be started by the owner in the signer's own environment.
+function switchOn(db, actor, reason, nowMs = Date.now()) {
   if (!isOwner(actor)) return { error: 'Only the owner can turn automatic payouts on.' };
   const p = setupProblem(); if (p) return { error: p };
   const why = cleanReason(reason); if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
-  const code = String(signerCode || '').trim();
-  if (code && !/^\d{6}$/.test(code)) return { error: 'The signer approval code is 6 digits.' };
   const before = settings(db);
-  setSettings(db, { enabled: true, enabledAt: new Date(nowMs).toISOString(), enabledBy: actor.id, tripped: null, stopReason: null, stopRequestedAt: null, signerStopSentAt: null, ...(code ? { startCode: code, startCodeUntil: nowMs + CODE_TTL_MS } : {}) });
+  setSettings(db, { enabled: true, enabledAt: new Date(nowMs).toISOString(), enabledBy: actor.id, tripped: null, stopReason: null, stopRequestedAt: null, signerStopSentAt: null });
   log(db, actor, 'switched_on', null, { wasTripped: before.tripped?.reason || null }, why);
   return { ok: true };
 }
@@ -142,79 +139,46 @@ function trip(db, reason, nowMs = Date.now()) {
 // ---------------- which withdrawals may go out on their own ----------------
 const destOf = (db, w) => { const u = (db.users || []).find((x) => x.id === w.userId); return { user: u, dest: (u?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt) || null }; };
 const sameAddr = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
-function autoTotals(db, userId, nowMs, exceptId = null) {
-  let player = 0, site = 0;
-  for (const w of withdrawals(db)) {
-    if (!w.autoPayout || w.id === exceptId || !['signing', 'sent', 'paid', 'reverted', 'voided'].includes(w.autoPayout.state)) continue;
-    if (['voided', 'returned'].includes(w.autoPayout.state)) continue;
-    const at = Date.parse(w.autoPayout.startedAt || w.createdAt);
-    if (nowMs - at >= DAY) continue;
-    site += w.amountCents; if (w.userId === userId) player += w.amountCents;
-  }
-  return { player, site };
-}
-// { chain, block?, wait?, reasons[] } — block: never automatic (the owner pays by hand or rejects);
-// wait: retried later on its own; reasons: the owner's approval makes it automatic.
+// { chain, block, wait }. block: not sent automatically (the owner pays by hand or rejects, as
+// before); wait: retried on its own. Neither adds a business rule: they are the existing withdrawal
+// rules plus what would be unsafe or unlawful to send.
 function eligibility(db, w, nowMs = Date.now()) {
-  const out = { chain: null, reasons: [], wait: '', block: '' };
+  const out = { chain: null, wait: '', block: '' };
   const { user, dest } = destOf(db, w);
-  if (!user || !dest) { out.block = 'The payout address changed or is missing since the request.'; return out; }
+  if (!user || !dest) {
+    // The chain still comes from the address the request named, so the owner is told on that chain.
+    const named = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId);
+    out.chain = named ? chainOf(named.provider) : null;
+    out.block = 'The payout address changed or is missing since the request.'; return out;
+  }
   out.chain = chainOf(dest.provider);
   if (!out.chain || !methodOn(out.chain)) { out.block = 'Automatic payouts are not set up for this payout method.'; return out; }
-  const cash = require('./cash');
-  if (w.amountCents > LIMITS.maxTxCents) { out.block = 'Above ' + usd(LIMITS.maxTxCents) + ': never sent automatically. Pay it by hand.'; return out; }
   if (isOwnWallet(dest.account)) { out.block = 'The address is a TokenBlox payout wallet.'; return out; }
-  const home = require('./countries').residence(user);
-  if (!home) out.reasons.push('The player\'s country of residence is not recorded.');
-  else if (!require('./countries').allowed(db, home, 'withdrawal')) { out.block = 'Withdrawals are not allowed in the player\'s country of residence (' + home + ').'; return out; }
-  const sp = require('./sanctions').problem(nowMs);
-  if (sp) { out.wait = 'Automatic payouts are waiting: ' + sp + '.'; }
-  else if (require('./sanctions').listed(out.chain, dest.account)) { out.block = 'The payout address is on the sanctions list. Do not pay it; reject the withdrawal.'; return out; }
-  // A payment hold, a restricted account or a risk signal after approval stops every payout, manual
-  // or automatic; the owner's approval does not override it (hold or reject it in Withdrawals).
+  const cash = require('./cash');
   const blocker = cash.payoutBlocker(db, w);
   if (blocker) { out.block = blocker; return out; }
+  // The existing country rule (Admin → Countries), checked again at sending time: a country of
+  // residence whose withdrawals were closed since the request is never paid automatically.
+  const home = require('./countries').residence(user);
+  if (home && !require('./countries').allowed(db, home, 'withdrawal')) { out.block = 'Withdrawals are not allowed in the player\'s country of residence (' + home + ').'; return out; }
+  const sp = require('./sanctions').problem(nowMs);
+  if (sp) out.wait = 'Automatic payouts are waiting: ' + sp + '.';
+  else if (require('./sanctions').listed(out.chain, dest.account)) { out.block = 'The payout address is on the sanctions list. Do not pay it; reject the withdrawal.'; return out; }
   const exit = cash.exitOpen(db); if (exit.error) out.wait = out.wait || 'Withdrawals are paused: ' + exit.error;
-  if (w.amountCents > LIMITS.autoTxCents) out.reasons.push('Above the automatic limit of ' + usd(LIMITS.autoTxCents) + '.');
-  if (nowMs - Date.parse(dest.verifiedAt) < LIMITS.addressAgeMs) out.reasons.push('The payout address was set less than 24 hours ago.');
-  const paidBefore = withdrawals(db).some((x) => x.userId === w.userId && x.status === 'completed' && (sameAddr(x.autoPayout?.address, dest.account) || sameAddr(x.manualPayout?.address, dest.account)));
-  if (!paidBefore) out.reasons.push('First payout to this address.');
-  const shared = (db.users || []).some((u) => u.id !== w.userId && (u.payoutDestinations || []).some((d) => sameAddr(d.account, dest.account)));
-  if (shared) out.reasons.push('Another account uses this payout address.');
-  const f = db.finance || {};
-  if ((f.riskFlags || []).some((r) => r.userId === w.userId && nowMs - Date.parse(r.createdAt) < 30 * DAY)) out.reasons.push('Risk signals on the account in the last 30 days.');
-  if ((f.exposures || []).some((x) => x.userId === w.userId && !x.resolvedAt) || (f.receivables || []).some((x) => x.userId === w.userId && !x.settledAt)) out.reasons.push('The player owes TokenBlox money.');
-  const t = autoTotals(db, w.userId, nowMs, w.id);
-  if (t.player + w.amountCents > LIMITS.playerDayCents) out.wait = out.wait || 'The player\'s automatic payouts would pass ' + usd(LIMITS.playerDayCents) + ' in 24 hours; it waits.';
-  if (t.site + w.amountCents > LIMITS.siteDayCents) out.wait = out.wait || 'Automatic payouts would pass ' + usd(LIMITS.siteDayCents) + ' in 24 hours across TokenBlox; it waits.';
   return out;
 }
 
 // ---------------- owner actions on one withdrawal (routes check the fresh two-step code) ----------------
 const findW = (db, wid) => withdrawals(db).find((x) => x.id === wid);
-function approve(db, actor, wid, signerCode, reason, nowMs = Date.now()) {
-  if (!isOwner(actor)) return { error: 'Only the owner approves automatic payouts.' };
-  const w = findW(db, wid); if (!w) return { error: 'Withdrawal not found.' };
-  if (w.userId === actor.id) return { error: 'You cannot approve your own withdrawal.' };
-  if (w.status !== 'approved' || !['review', 'waiting', 'approved'].includes(w.autoPayout?.state)) return { error: 'This withdrawal is not waiting for an automatic payout decision.' };
-  const code = String(signerCode || '').trim();
-  if (!/^\d{6}$/.test(code)) return { error: 'Enter the 6-digit approval code from the payout signer\'s authenticator entry (not your website code).' };
-  const why = cleanReason(reason); if (why.length < 10) return { error: 'Write what you checked (at least 10 characters).' };
-  const el = eligibility(db, w, nowMs);
-  if (el.block) return { error: el.block };
-  w.autoPayout = { ...w.autoPayout, state: 'approved', approval: { by: actor.id, at: new Date(nowMs).toISOString(), reason: why, reasons: el.reasons, code, codeUntil: nowMs + CODE_TTL_MS } };
-  log(db, actor, 'approved', w, { reasons: el.reasons }, why);
-  return { ok: true, withdrawal: w, waiting: el.wait || '' };
-}
-function cancel(db, actor, wid, signerCode, reason, nowMs = Date.now()) {
+// The owner cancels a signed payout that is not confirmed: the signer signs a transaction with the
+// same nonce or coins back to the payout wallet itself. Whichever is confirmed first counts.
+function cancel(db, actor, wid, reason, nowMs = Date.now()) {
   if (!isOwner(actor)) return { error: 'Only the owner cancels automatic payouts.' };
   const w = findW(db, wid); if (!w) return { error: 'Withdrawal not found.' };
   if (w.status !== 'processing' || w.autoPayout?.state !== 'sent') return { error: 'Only a payout that was signed and is not confirmed can be cancelled.' };
   if ((w.autoPayout.attempts || []).some((a) => a.kind === 'cancel')) return { error: 'A cancellation is already signed for this payout.' };
-  const code = String(signerCode || '').trim();
-  if (!/^\d{6}$/.test(code)) return { error: 'Enter the 6-digit approval code from the payout signer\'s authenticator entry.' };
   const why = cleanReason(reason); if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
-  w.autoPayout.cancelRequest = { by: actor.id, at: new Date(nowMs).toISOString(), reason: why, code, codeUntil: nowMs + CODE_TTL_MS };
+  w.autoPayout.cancelRequest = { by: actor.id, at: new Date(nowMs).toISOString(), reason: why };
   log(db, actor, 'cancel_requested', w, {}, why);
   return { ok: true, withdrawal: w };
 }
@@ -348,19 +312,13 @@ function applySigned(db, wid, r, nowMs) {
     // A transaction exists now: the money moves to payout:in_flight before anything is broadcast.
     if (w.status === 'approved') { cash.markProcessing(db, w); w.payoutProvider = 'auto_' + ap.chain; }
     ap.state = 'sent'; ap.attempts = r.json.attempts; ap.lastAttemptAt = r.json.attempts[r.json.attempts.length - 1].at;
-    ap.signerApprovedBy = r.json.approvedBy || null;
-    if (ap.approval) delete ap.approval.code;
-    log(db, null, 'signed', w, { txid: ap.attempts[0].txid, chain: ap.chain, approvedBy: ap.signerApprovedBy });
+    log(db, null, 'signed', w, { txid: ap.attempts[0].txid, chain: ap.chain });
     return { changed: true, ap: JSON.parse(JSON.stringify(ap)) };
   }
   const code = r.json?.error, msg = String(r.json?.message || code || 'refused').slice(0, 300);
   if (w.status !== 'approved') { ap.why = 'The signer did not answer as expected (' + msg + '); it is asked again.'; return { changed: true, ap: null }; }
-  if (ap.approval) delete ap.approval.code;
-  if (code === 'approval_required' || code === 'approval_invalid' || code === 'approval_locked') {
-    ap.state = 'review'; ap.reasons = [...new Set([...(ap.reasons || []), ...(r.json.reasons || []).map((x) => 'Signer: ' + x + '.')])]; ap.why = code === 'approval_required' ? '' : msg; delete ap.approval;
-    alert(db, 'review', 'A withdrawal waits for your decision', 'Withdrawal ' + w.id + ' needs the signer\'s approval code: ' + msg);
-  } else if (code === 'conflict') { ap.state = 'blocked'; ap.why = msg; trip(db, 'The signer reported a conflict for ' + w.id + ' (signed before with other details).', nowMs); }
-  else if (code === 'refused') { ap.state = 'blocked'; ap.why = 'Signer: ' + msg; alert(db, 'refused', 'The payout signer refused a withdrawal', 'Withdrawal ' + w.id + ': ' + msg + ' Pay it by hand or reject it.'); }
+  if (code === 'conflict') { ap.state = 'blocked'; ap.why = msg; ap.signerRefused = true; trip(db, 'The signer reported a conflict for ' + w.id + ' (signed before with other details).', nowMs); }
+  else if (code === 'refused' || code === 'bad_request') { ap.state = 'blocked'; ap.why = 'Signer: ' + msg; ap.signerRefused = true; alert(db, 'refused', 'The payout signer refused a withdrawal', 'Withdrawal ' + w.id + ': ' + msg + ' Pay it by hand or reject it.'); }
   else { ap.state = 'waiting'; ap.why = 'Signer: ' + msg; if (ap.alerted !== code) { ap.alerted = code; alert(db, 'waiting', 'Automatic payouts are waiting', 'Withdrawal ' + w.id + ': ' + msg); } }
   log(db, null, 'signer_refused', w, { code }, msg);
   return { changed: true, ap: null };
@@ -408,26 +366,8 @@ async function runOnce(loadDb, saveDb, opts = {}) {
           : c.eth && String(health.eth?.contract || '').toLowerCase() !== c.eth.contract ? 'the signer uses another USDT token contract'
             : c.btc && String(health.wallets?.btc || '').toLowerCase() !== c.btc.address.toLowerCase() ? 'the signer\'s Bitcoin wallet is not AUTO_PAYOUT_BTC_ADDRESS' : '';
       if (wrong && !st0.tripped) { trip(db, 'Setup mismatch: ' + wrong + '.', nowMs); changed = true; }
-      if ((health.anomalies || []).length && !st0.tripped && st0.enabled) { trip(db, 'The payout signer reported an anomaly: ' + String(health.anomalies[health.anomalies.length - 1].reason).slice(0, 160), nowMs); changed = true; }
-    }
-    // Wallet alerts (once a day each).
-    if (balances) {
-      const day = new Date(nowMs).toISOString().slice(0, 10), alerts = stat.alerts || (stat.alerts = {});
-      const usdOf = { eth: balances.eth && !balances.eth.error ? Number(BigInt(balances.eth.usdtUnits || '0') / 10000n) : null, btc: balances.btc && !balances.btc.error && require('./btcCheck').price(nowMs) ? require('./btc').centsFor(balances.btc.sats, require('./btcCheck').price(nowMs).usdPerBtcCents) : null };
-      for (const [k, cents] of Object.entries(usdOf)) {
-        if (cents === null) continue;
-        if (cents < LIMITS.walletLowCents && alerts['low:' + k] !== day) { alerts['low:' + k] = day; alert(db, 'wallet_low', 'An automatic payout wallet is low', 'The ' + CHAINS[k].label + ' payout wallet holds about ' + usd(cents) + ' (test funds). Top it up, up to ' + usd(LIMITS.walletMaxCents) + '.'); changed = true; }
-        if (cents > LIMITS.walletMaxCents && alerts['high:' + k] !== day) { alerts['high:' + k] = day; alert(db, 'wallet_high', 'An automatic payout wallet holds too much', 'The ' + CHAINS[k].label + ' payout wallet holds about ' + usd(cents) + ', above the ' + usd(LIMITS.walletMaxCents) + ' limit for the testing phase. Move the excess back.'); changed = true; }
-      }
     }
     const st = settings(db);
-    // Addresses the signer has not seen yet start their 24-hour clock there too.
-    const regs = [];
-    for (const u of db.users || []) for (const d of u.payoutDestinations || []) {
-      const ch = chainOf(d.provider);
-      if (!ch || !c[ch] || !d.verifiedAt || d.removedAt || d.signerRegisteredAt) continue;
-      if (regs.length < 25) regs.push({ userId: u.id, destId: d.id, chain: ch, address: d.account });
-    }
     // Payouts already under way.
     const flight = withdrawals(db).filter((w) => w.autoPayout && !w.manualPayout && ((w.status === 'approved' && w.autoPayout.state === 'signing') || (w.status === 'processing' && (['signing', 'sent'].includes(w.autoPayout.state) || (['reverted', 'voided'].includes(w.autoPayout.state) && w.autoPayout.signerState !== w.autoPayout.state)))));
     // New payouts: one per chain, only while on, untripped, the signer healthy and running.
@@ -435,16 +375,20 @@ async function runOnce(loadDb, saveDb, opts = {}) {
     if (st.enabled && !st.tripped && health && !health.stopped) {
       for (const chain of Object.keys(CHAINS)) {
         if (!c[chain] || flight.some((w) => w.autoPayout.chain === chain)) continue;
-        const queue = withdrawals(db).filter((w) => w.status === 'approved' && !w.manualPayout && (!w.autoPayout || ['review', 'waiting', 'approved', 'blocked'].includes(w.autoPayout.state))).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        // Blocked by an existing rule (a payment hold, …) is looked at again; refused by the signer is
+        // not (the owner pays it by hand or rejects it). 'review' / 'approved' are states of the earlier
+        // prototype build, now treated like any approved withdrawal.
+        const queue = withdrawals(db).filter((w) => w.status === 'approved' && !w.manualPayout && (!w.autoPayout || (['waiting', 'blocked', 'review', 'approved'].includes(w.autoPayout.state) && !w.autoPayout.signerRefused))).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
         for (const w of queue) {
           const el = eligibility(db, w, nowMs);
           if (el.chain !== chain) continue;
           const ap = w.autoPayout || {};
-          const approved = ap.state === 'approved' && ap.approval;
-          const next = el.block ? { state: 'blocked', why: el.block } : el.wait ? { state: approved ? 'approved' : 'waiting', why: el.wait } : el.reasons.length && !approved ? { state: 'review', why: '' } : null;
-          if (next) {
-            const view = { state: next.state, reasons: el.reasons, why: next.why };
-            if (JSON.stringify([ap.state, ap.reasons, ap.why]) !== JSON.stringify([view.state, view.reasons, view.why])) { w.autoPayout = { ...ap, ...view, chain, checkedAt: new Date(nowMs).toISOString() }; changed = true; if (next.state === 'review' && ap.state !== 'review') alert(db, 'review', 'A withdrawal waits for your decision', 'Withdrawal ' + w.id + ' (' + usd(w.amountCents) + ') was not sent automatically: ' + el.reasons.join(' ') + ' Approve it in Admin → Finance → Automatic payouts, or pay it by hand.'); }
+          if (el.block || el.wait) {
+            const state = el.block ? 'blocked' : 'waiting', why = el.block || el.wait;
+            if (ap.state !== state || ap.why !== why) {
+              w.autoPayout = { ...ap, state, why, chain, checkedAt: new Date(nowMs).toISOString() }; changed = true;
+              if (state === 'blocked' && ap.state !== 'blocked') alert(db, 'blocked', 'A withdrawal was not sent automatically', 'Withdrawal ' + w.id + ' (' + usd(w.amountCents) + '): ' + why + ' Pay it by hand or reject it in Admin → Finance.');
+            }
             continue;
           }
           // Ready: the amount is fixed here and never changes for this withdrawal.
@@ -456,8 +400,8 @@ async function runOnce(loadDb, saveDb, opts = {}) {
             sats = lock ? lock.sats : require('./btc').satsFor(w.payoutCents, p.usdPerBtcCents); usdPerBtcCents = lock ? lock.usdPerBtcCents : p.usdPerBtcCents;
             if (!lock) notify(db, w.userId, 'wallet', 'Bitcoin amount updated', 'Your withdrawal of ' + usd(w.payoutCents) + ' is being paid as ' + require('./btc').btcText(sats) + ' BTC at today\'s price. The dollar amount is unchanged.', '/wallet#real-money');
           }
-          w.autoPayout = { ...ap, chain, state: 'signing', requestId: crypto.randomBytes(8).toString('hex'), address: dest.account, payoutCents: w.payoutCents, amountCents: w.amountCents, ...(chain === 'btc' ? { sats, usdPerBtcCents } : {}), startedAt: new Date(nowMs).toISOString(), approvedBy: approved ? ap.approval.by : 'automatic', reasons: el.reasons, why: '' };
-          log(db, null, 'signing_requested', w, { chain, approvedBy: w.autoPayout.approvedBy, address: dest.account });
+          w.autoPayout = { ...ap, chain, state: 'signing', requestId: crypto.randomBytes(8).toString('hex'), address: dest.account, payoutCents: w.payoutCents, amountCents: w.amountCents, ...(chain === 'btc' ? { sats, usdPerBtcCents } : {}), startedAt: new Date(nowMs).toISOString(), why: '' };
+          log(db, null, 'signing_requested', w, { chain, address: dest.account });
           picks.push(w.id); flight.push(w); changed = true;
           break;
         }
@@ -465,21 +409,22 @@ async function runOnce(loadDb, saveDb, opts = {}) {
     }
     if (changed) saveDb(db);
     const snapshot = flight.map((w) => JSON.parse(JSON.stringify({ id: w.id, userId: w.userId, status: w.status, createdAt: w.createdAt, payoutCents: w.payoutCents, amountCents: w.amountCents, autoPayout: w.autoPayout })));
-    return { regs, flight: snapshot, st, stopSignerNow: !st.enabled && st.stopRequestedAt && !st.signerStopSentAt && health && !health.stopped, startCode: st.enabled && st.startCode && st.startCodeUntil > nowMs && health?.stopped ? st.startCode : null };
+    // While on and the signer is stopped, ask it to start: after the website's own stop it starts;
+    // after an anomaly it refuses until the owner set SIGNER_ACK_ANOMALY on the signer itself, and
+    // that refusal stops automatic payouts here (step 4).
+    return { flight: snapshot, st, stopSignerNow: !st.enabled && st.stopRequestedAt && !st.signerStopSentAt && health && !health.stopped, startSigner: st.enabled && !st.tripped && health?.stopped && (health.stopped.by === 'website' || Boolean(health.stopped.anomalyId)) };
   });
 
-  // Step 2 (network): tell the signer to stop or start, register addresses.
-  const results = { regs: [], bumps: [], cancels: [], states: [], broadcasts: [], signerSync: [] };
+  // Step 2 (network): tell the signer to stop or start.
+  const results = { bumps: [], cancels: [], states: [], broadcasts: [], signerSync: [] };
   if (work.stopSignerNow) { try { await S('POST', '/v1/stop', { reason: work.st.stopReason || work.st.tripped?.reason || 'stopped on the website' }); results.stopSent = true; } catch (e) { report.errors.push('stop: ' + scrub(e)); } }
-  if (work.startCode) { try { const r = await S('POST', '/v1/start', { approvalCode: work.startCode }); results.started = r.status === 200 ? 'ok' : r.json?.message || 'refused'; } catch (e) { report.errors.push('start: ' + scrub(e)); } }
-  for (const r of work.regs) { try { const x = await S('POST', '/v1/addresses', { userRef: r.userId, chain: r.chain, address: r.address }); if (x.status === 200) results.regs.push({ ...r, at: x.json.firstSeenAt }); } catch {} }
+  if (work.startSigner) { try { const r = await S('POST', '/v1/start'); results.started = r.status === 200 ? 'ok' : r.json?.message || 'refused'; } catch (e) { report.errors.push('start: ' + scrub(e)); } }
   // Step 3 (network): sign, broadcast, check the chain.
   for (const f of work.flight) {
     const ap = f.autoPayout;
     try {
       if (ap.state === 'signing') {
-        const code = ap.approval?.code && ap.approval.codeUntil > nowMs ? ap.approval.code : undefined;
-        const r = await S('POST', '/v1/payouts', { withdrawalId: f.id, userRef: f.userId, chain: ap.chain, to: ap.address, payoutCents: ap.payoutCents, amountCents: ap.amountCents, ...(ap.chain === 'btc' ? { sats: ap.sats } : {}), ...(code ? { approvalCode: code } : {}) });
+        const r = await S('POST', '/v1/payouts', { withdrawalId: f.id, userRef: f.userId, chain: ap.chain, to: ap.address, payoutCents: ap.payoutCents, amountCents: ap.amountCents, ...(ap.chain === 'btc' ? { sats: ap.sats } : {}) });
         // Applied and saved in the queue first: the money is in payout:in_flight before anything
         // is broadcast. Only then does this run broadcast it.
         const after = await security.serialize(async () => { const db = loadDb(); const out = applySigned(db, f.id, r, nowMs); if (out.changed) saveDb(db); return out.ap; });
@@ -490,8 +435,8 @@ async function runOnce(loadDb, saveDb, opts = {}) {
       if (!['sent', 'reverted', 'voided'].includes(f.autoPayout.state)) continue;
       const cur = f.autoPayout;
       // An owner cancellation.
-      if (cur.state === 'sent' && cur.cancelRequest?.code && cur.cancelRequest.codeUntil > nowMs && !(cur.attempts || []).some((a) => a.kind === 'cancel')) {
-        const x = await S('POST', '/v1/payouts/' + f.id + '/cancel', { approvalCode: cur.cancelRequest.code });
+      if (cur.state === 'sent' && cur.cancelRequest && !cur.cancelRequest.answeredAt && !(cur.attempts || []).some((a) => a.kind === 'cancel')) {
+        const x = await S('POST', '/v1/payouts/' + f.id + '/cancel');
         results.cancels.push({ id: f.id, status: x.status, json: x.json });
         if (x.status === 200) cur.attempts = x.json.attempts;
       }
@@ -527,14 +472,13 @@ async function runOnce(loadDb, saveDb, opts = {}) {
     let changed = false;
     const st = settings(db);
     if (results.stopSent) { setSettings(db, { signerStopSentAt: new Date(nowMs).toISOString() }); changed = true; }
-    if (work.startCode) { setSettings(db, { startCode: null, startCodeUntil: null }); changed = true; if (results.started !== 'ok' && results.started) alert(db, 'start_refused', 'The payout signer did not start', 'The signer refused to start: ' + results.started); }
-    for (const r of results.regs) { const u = (db.users || []).find((x) => x.id === r.userId); const d = (u?.payoutDestinations || []).find((x) => x.id === r.destId); if (d && !d.signerRegisteredAt) { d.signerRegisteredAt = r.at; changed = true; } }
+    if (results.started && results.started !== 'ok') { trip(db, 'The payout signer is stopped and did not start again: ' + results.started, nowMs); changed = true; }
     const W = (id) => withdrawals(db).find((x) => x.id === id);
     for (const x of results.cancels) {
       const w = W(x.id); if (!w?.autoPayout) continue;
       if (x.status === 200) { w.autoPayout.attempts = x.json.attempts; log(db, null, 'cancel_signed', w, { txid: x.json.latest.txid }); }
       else log(db, null, 'cancel_refused', w, { code: x.json?.error }, x.json?.message || '');
-      if (w.autoPayout.cancelRequest) delete w.autoPayout.cancelRequest.code;
+      if (w.autoPayout.cancelRequest) w.autoPayout.cancelRequest.answeredAt = new Date(nowMs).toISOString();
       changed = true;
     }
     for (const x of results.bumps) {
@@ -567,18 +511,12 @@ async function runOnce(loadDb, saveDb, opts = {}) {
       if (['voided', 'reverted'].includes(cs.state) && ap.state === 'sent') {
         ap.state = cs.state; ap.outcome = { txid: cs.attempt.txid, confirmations: cs.confirmations, at: now() };
         log(db, null, cs.state, w, { txid: cs.attempt.txid });
-        alert(db, cs.state, cs.state === 'voided' ? 'An automatic payout was cancelled' : 'An automatic payout failed on the chain', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + '): ' + (cs.state === 'voided' ? 'the cancellation is confirmed; nothing was paid.' : 'the transfer failed on the chain (' + (cs.reason || '') + '); nothing was paid.') + ' Return the money to the player in Admin → Finance → Automatic payouts, or approve it again once fixed.');
+        alert(db, cs.state, cs.state === 'voided' ? 'An automatic payout was cancelled' : 'An automatic payout failed on the chain', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + '): ' + (cs.state === 'voided' ? 'the cancellation is confirmed; nothing was paid.' : 'the transfer failed on the chain (' + (cs.reason || '') + '); nothing was paid.') + ' Return the money to the player in Admin → Finance → Automatic payouts.');
         changed = true;
       }
       if (cs.state === 'pending' && !ap.stuckAlerted && nowMs - Date.parse(ap.startedAt) > STUCK_ALERT_MS) { ap.stuckAlerted = new Date(nowMs).toISOString(); alert(db, 'slow', 'An automatic payout is not confirmed', 'Withdrawal ' + w.id + ' is not confirmed after 6 hours (' + (cs.reason || '') + '). Fee bumps are automatic up to ' + MAX_ATTEMPTS + ' transactions; you can also cancel it.'); changed = true; }
     }
     for (const sy of results.signerSync) { const w = W(sy.id); if (w?.autoPayout && w.autoPayout.signerState !== sy.state) { w.autoPayout.signerState = sy.state; w.autoPayout.signerOutcome = sy.outcome; changed = true; } }
-    // Approval codes never outlive their two minutes.
-    for (const w of withdrawals(db)) {
-      if (w.autoPayout?.approval?.code && w.autoPayout.approval.codeUntil <= nowMs) { delete w.autoPayout.approval.code; changed = true; }
-      if (w.autoPayout?.cancelRequest?.code && w.autoPayout.cancelRequest.codeUntil <= nowMs) { delete w.autoPayout.cancelRequest.code; changed = true; }
-    }
-    if (st.startCode && st.startCodeUntil <= nowMs) { setSettings(db, { startCode: null, startCodeUntil: null }); changed = true; }
     if (changed) saveDb(db);
   });
   return report;
@@ -598,4 +536,4 @@ function playerStatus(w, nowMs = Date.now()) {
   return null;
 }
 
-module.exports = { LIMITS, CHAINS, NETWORKS, config, setupProblem, configured, methodOn, btcNetwork, ownWallets, isOwnWallet, settings, switchOn, stop, trip, eligibility, autoTotals, approve, cancel, returnToPlayer, run, kick, playerStatus, signerHeaders, weiToCents };
+module.exports = { CHAINS, NETWORKS, config, setupProblem, configured, methodOn, btcNetwork, ownWallets, isOwnWallet, settings, switchOn, stop, trip, eligibility, cancel, returnToPlayer, run, kick, playerStatus, signerHeaders, weiToCents };

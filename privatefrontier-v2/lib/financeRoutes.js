@@ -145,19 +145,18 @@ async function handle(ctx) {
   }
   if (!owner) return back('Only the owner can change finance.');
 
-  // Automatic payouts (owner + fresh two-step code, checked above; approving or cancelling a payout
-  // also needs the payout signer's own approval code, which only the signer can check).
+  // Automatic payouts (owner + fresh two-step code, checked above).
   if (pathname === '/admin/finance/auto-payouts/start') {
-    const ap = require('./autoPayout'), r = ap.switchOn(db, auth.user, body.reason, { signerCode: body.signerCode });
+    const ap = require('./autoPayout'), r = ap.switchOn(db, auth.user, body.reason);
     if (!r.error) { saveDb(db); ap.kick(); }
-    return back(r.error || 'Automatic payouts are on. Withdrawals that pass every check are sent within a minute.', '#auto-payouts');
+    return back(r.error || 'Automatic payouts are on. Approved USDT and Bitcoin withdrawals are sent within a minute.', '#auto-payouts');
   }
-  const aPay = pathname.match(/^\/admin\/finance\/auto-payouts\/(wdr_[a-f0-9]{16})\/(approve|cancel|return)$/);
+  const aPay = pathname.match(/^\/admin\/finance\/auto-payouts\/(wdr_[a-f0-9]{16})\/(cancel|return)$/);
   if (aPay) {
     const ap = require('./autoPayout'), [, wid, act] = aPay;
-    const r = act === 'approve' ? ap.approve(db, auth.user, wid, body.signerCode, body.reason) : act === 'cancel' ? ap.cancel(db, auth.user, wid, body.signerCode, body.reason) : ap.returnToPlayer(db, auth.user, wid, body.reason);
+    const r = act === 'cancel' ? ap.cancel(db, auth.user, wid, body.reason) : ap.returnToPlayer(db, auth.user, wid, body.reason);
     if (!r.error) { saveDb(db); ap.kick(); }
-    const done = { approve: 'Approved. The payout signer checks it again and it is sent within a minute' + (r.waiting ? ' (' + r.waiting + ')' : '') + '.', cancel: 'Cancellation requested: a transaction using the same ' + (r.withdrawal?.autoPayout?.chain === 'btc' ? 'coins' : 'nonce') + ' is signed and sent within a minute. If the payout is confirmed first, it stays paid.', return: 'The money is back in the player\'s Real Money.' }[act];
+    const done = { cancel: 'Cancellation requested: a transaction using the same ' + (r.withdrawal?.autoPayout?.chain === 'btc' ? 'coins' : 'nonce') + ' is signed and sent within a minute. If the payout is confirmed first, it stays paid.', return: 'The money is back in the player\'s Real Money.' }[act];
     return back(r.error || done, '#auto-payouts');
   }
 
