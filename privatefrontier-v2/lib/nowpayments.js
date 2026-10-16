@@ -343,6 +343,21 @@ function openInvoice(order, nowMs = Date.now()) {
   if (paymentsOf(order).some((p) => p.review || (p.status && !REOPENABLE.includes(p.status)))) return null;
   return Date.parse(n.reuseUntil || 0) > nowMs ? n.invoiceUrl : null;
 }
+// The invoice page's address as NOWPayments serves it without a redirect. NOWPayments returns
+// https://nowpayments.io/payment/?iid=…, and that address answers 301 to
+// http://nowpayments.io/payment?iid=… (plain http, then back to https). Browsers apply the checkout
+// form's form-action (https://nowpayments.io) to every redirect after the form is sent, so they
+// refused that http step and the page never opened ("Your browser did not open the secure payment
+// page"). The same address without the trailing slash answers 200 directly. Only NOWPayments'
+// https addresses are changed; the stored invoice address stays as NOWPayments gave it.
+function pageUrl(invoiceUrl) {
+  try {
+    const u = new URL(invoiceUrl);
+    if (u.protocol !== 'https:' || !/(^|\.)nowpayments\.io$/.test(u.hostname) || u.pathname === '/' || !u.pathname.endsWith('/')) return invoiceUrl;
+    u.pathname = u.pathname.replace(/\/+$/, '');
+    return u.toString();
+  } catch { return invoiceUrl; }
+}
 async function getPayment(paymentId, opts) {
   const r = await call('GET', '/payment/' + encodeURIComponent(paymentId), opts);
   return r.status === 200 && r.json && typeof r.json === 'object' && !Array.isArray(r.json) ? r.json : null;
@@ -370,7 +385,8 @@ function minimumRefusal(r) {
   return r?.status >= 400 && r.status < 500 && /AMOUNT_MINIMAL|less than minimal|too small|below (the )?minim/i.test(t);
 }
 function belowMinimum(order, cents) { return cents !== null && Number(order.totalCents || order.priceCents) < cents; }
-const minimumText = (k, cents) => 'NOWPayments does not accept ' + k.label + ' payments below about $' + usdText(cents) + ' (its minimum, mostly network fees). Choose another coin or a bigger package. Nothing was charged.';
+// Short, for the Wallet pop-up: no payment was started.
+const minimumText = (k, cents) => (cents === null || cents === undefined ? 'This package is below NOWPayments\' minimum for ' + k.label + '.' : k.label + ' needs at least about $' + usdText(cents) + ' at NOWPayments (its minimum).') + ' Choose another cryptocurrency or a larger package. No payment was started.';
 
 // ---------------- the notification (a verified hint; see the top of this file) ----------------
 // NOWPayments signs JSON.stringify of the body with its keys sorted at every level (HMAC-SHA512,
@@ -1085,4 +1101,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { priceReference, checkoutEstimate, addEstimate, lastEstimateAt, COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumRefusal, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };
+module.exports = { priceReference, checkoutEstimate, addEstimate, lastEstimateAt, COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, pageUrl, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumRefusal, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };

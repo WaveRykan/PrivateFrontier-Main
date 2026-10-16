@@ -147,7 +147,7 @@ function orderPage(db, user, order, message = '') {
 const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'Card (PayDo)', nowpayments: 'Crypto (NOWPayments)', testpay: 'Test provider' };
 function ordersPage(db, user) {
   const mine = (db.finance?.orders || []).filter((o) => o.userId === user.id && ['tokens', 'giftcard', 'product'].includes(o.kind)).slice().reverse().slice(0, 25);
-  const what = (o) => o.kind === 'tokens' ? money(o.tokens || 0) + ' Tokens' : o.kind === 'giftcard' ? 'Gift card' : (o.productName || 'Purchase');
+  const what = (o) => o.kind === 'tokens' ? money(o.tokens || 0) : o.kind === 'giftcard' ? 'Gift card' : (o.productName || 'Purchase');
   const coinName = (o) => (o.provider === 'nowpayments' ? require('./nowpayments').coin(o.cryptoCoin)?.label : require('./plisioHistory').coin(o.cryptoCoin)?.label) || o.cryptoCoin;
   const how = (o) => (METHOD[o.provider] || o.provider) + (['nowpayments', 'plisio'].includes(o.provider) && o.cryptoCoin ? ' · ' + coinName(o) : '');
   const rows = mine.map((o) => `<tr><td>${base.localTime(o.createdAt, 'short')}</td><td>${esc(what(o))}</td><td>${esc(how(o))}</td><td>${esc(usd(o.totalCents || o.priceCents))}</td><td>${esc(statusOf(o))}</td><td><a href="/wallet/orders/${esc(o.id)}">View</a></td></tr>`).join('');

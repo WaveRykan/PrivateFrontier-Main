@@ -1245,8 +1245,18 @@
     const step = form.querySelector('[data-pay-choose]');
     if (!step) return;
     form.classList.toggle('is-choosing', on); step.hidden = !on;
-    if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
+    if (on) { markMinimums(form); step.querySelector('.pay-option:not(.is-off)')?.focus(); }
   };
+  // NOWPayments' minimum per coin (data-min, cents, from the server) against the picked package's
+  // price: a coin the package is under says so, and choosing it shows a short message instead of
+  // starting a payment. The server checks the same again.
+  const usd = (c) => '$' + (Number(c) / 100).toFixed(2);
+  const below = (form, b) => { const price = Number(form.querySelector('input[name=packageId]:checked')?.dataset.price); const min = Number(b?.dataset.min); return Boolean(b && b.dataset.min && price && price < min); };
+  const markMinimums = (form) => form.querySelectorAll('button[data-min]').forEach((b) => {
+    const small = b.querySelector('small[data-network]'), low = below(form, b);
+    b.classList.toggle('is-below', low);
+    if (small) small.textContent = low ? 'Minimum about ' + usd(b.dataset.min) + ': choose a larger package' : small.dataset.network;
+  });
   // Puts every option back as the page sent it (an option sent disabled stays disabled), and
   // drops the form's one-time key so the next choice is a new request, not a replay of this one.
   const reset = (form) => {
@@ -1282,7 +1292,13 @@
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || !form.querySelector('[data-pay-choose]')) return;
     // Enter in a field submits through the first payment option even while the step is hidden.
-    if (form.classList.contains('is-choosing') && e.submitter && e.submitter.closest('[data-pay-choose]')) return;
+    if (form.classList.contains('is-choosing') && e.submitter && e.submitter.closest('[data-pay-choose]')) {
+      if (!below(form, e.submitter)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const box = form.querySelector('.token-pop-error'), name = e.submitter.querySelector('.pay-option-text b')?.textContent || 'This cryptocurrency';
+      if (box) { box.textContent = name + ' needs at least about ' + usd(e.submitter.dataset.min) + ' at NOWPayments (its minimum). Choose another cryptocurrency or a larger package. No payment was started.'; box.hidden = false; }
+      return;
+    }
     e.preventDefault(); e.stopImmediatePropagation();
     if (form.reportValidity()) choose(form, true);
   }, true);
