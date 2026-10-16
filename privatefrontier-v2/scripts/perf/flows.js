@@ -119,8 +119,17 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
 
       // USDT after a failed Bitcoin attempt: a new USDT order, and NOWPayments' page opens.
       const toNp = (n) => o.page.waitForRequest((r) => /^https:\/\/nowpayments\.io\/payment\/\?iid=45/.test(r.url()) && o.npHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
+      // The order page opens first: the price, its value in the coin and the fees the buyer pays on
+      // top; "Continue to NOWPayments" then opens NOWPayments' page.
+      const review = async (coinLabel) => {
+        await o.page.waitForURL((u) => /\/wallet\/orders\/ord_[a-f0-9]{16}$/.test(String(u)), { timeout: 15000 }).catch(() => {});
+        const text = (await o.page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ');
+        expect(/plus every fee/.test(text) && /Fees \(paid by you\)/.test(text) && /You get 10 Tokens/.test(text) && text.includes(coinLabel), coinLabel + ': the order page shows the price, the fees on top and the Tokens before paying: ' + text.slice(0, 400));
+        await o.page.locator('a:has-text("Continue to NOWPayments to pay")').first().click();
+      };
       const usdtGo = toNp(1);
       await o.page.locator('button[value="nowpayments:USDT"]').click();
+      await review('Ethereum network (ERC-20)');
       expect(await usdtGo, 'USDT sets off for NOWPayments\' payment page: ' + o.npHits.join(' | '));
       // The address does not resolve here: wait for the browser's error page before moving on.
       await o.page.waitForURL((u) => !String(u).startsWith(base), { timeout: 15000 }).catch(() => {});
@@ -131,6 +140,7 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       await toChoose(o.page);
       const btcGo = toNp(2);
       await o.page.locator('button[value="nowpayments:BTC"]').click();
+      await review('Bitcoin network');
       expect(await btcGo, 'Bitcoin sets off for NOWPayments\' payment page: ' + o.npHits.join(' | '));
       // Only the deliberate refusal above (Chrome reports it under the form's own address).
       expect(o.violations.filter((v) => /form-action/.test(v)).length === 1, 'the browser never refused NOWPayments: ' + o.violations.join(' | '));

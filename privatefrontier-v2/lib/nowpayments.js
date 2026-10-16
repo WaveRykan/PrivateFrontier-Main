@@ -175,9 +175,11 @@ const apiError = (r) => { const key = config().apiKey; let t = String(r?.json?.m
 function ipnUrl() { return config().publicUrl + '/api/payments/webhook/nowpayments'; }
 // The invoice for an order: the order's exact USD total, payable only in the chosen coin at a
 // fixed rate (the coin amount is locked, so a price move never makes the buyer underpay), with
-// NOWPayments' fee paid by TokenBlox (the buyer pays exactly the listed price), numbered with the
-// order id and calling back to TokenBlox. Every return address leads to the order page, which only
-// shows what the server knows.
+// every fee paid by the buyer (owner decision, October 2026: customers always pay all crypto
+// payment fees). NOWPayments' "fee paid by user" (is_fee_paid_by_user) adds its service fee and
+// the network fees to the amount the buyer sends, so the price itself reaches TokenBlox; it always
+// uses a fixed rate. Numbered with the order id and calling back to TokenBlox. Every return address
+// leads to the order page, which only shows what the server knows.
 function invoiceParams(order) {
   const c = config(), k = coin(order.cryptoCoin);
   const page = c.publicUrl + '/wallet/orders/' + order.id;
@@ -192,7 +194,7 @@ function invoiceParams(order) {
     cancel_url: page,
     partially_paid_url: page,
     is_fixed_rate: true,
-    is_fee_paid_by_user: false
+    is_fee_paid_by_user: true
   };
 }
 // Creates the invoice. Returns { record, invoiceUrl } or { error }.
@@ -209,8 +211,21 @@ async function createInvoice(order, user, opts = {}) {
   if (d.order_id !== undefined && d.order_id !== null && String(d.order_id) !== order.id) return { error: 'NOWPayments answered for another order.' };
   if (d.pay_currency && String(d.pay_currency).toLowerCase() !== k.code) return { error: 'NOWPayments answered with another coin.' };
   const nowMs = opts.nowMs || Date.now();
-  const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
+  if (d.is_fee_paid_by_user === false || d.is_fixed_rate === false) return { error: 'NOWPayments did not accept fees paid by the buyer at a fixed rate.' };
+  const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, feePaidByUser: true, createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
+  // The price in the coin without any fee (NOWPayments' estimate, GET /v1/estimate): shown to the
+  // buyer before paying, and what TokenBlox must receive once the buyer has paid the fees.
+  record.estimate = await estimate(order, k, opts);
   return { record, invoiceUrl };
+}
+// NOWPayments' estimate of the order total in the coin, excluding every fee, or null.
+async function estimate(order, k, opts = {}) {
+  try {
+    const r = await call('GET', '/estimate', { query: { amount: usdText(order.totalCents || order.priceCents), currency_from: 'usd', currency_to: k.code }, ...opts });
+    const amount = units(r.json?.estimated_amount);
+    if (r.status !== 200 || amount === null || amount <= 0n || String(r.json?.currency_to || k.code).toLowerCase() !== k.code) return null;
+    return { amount: unitsText(amount), at: new Date(opts.nowMs || Date.now()).toISOString() };
+  } catch { return null; }
 }
 // The order's payment page while a retry may still go back to it; null when there is none. Once
 // money is on its way for the order (a payment beyond "waiting", or one under review), the page is
@@ -227,12 +242,12 @@ async function getPayment(paymentId, opts) {
   return r.status === 200 && r.json && typeof r.json === 'object' && !Array.isArray(r.json) ? r.json : null;
 }
 
-// NOWPayments' minimum for a coin, in USD cents (fixed rate, fee paid by TokenBlox), kept in
+// NOWPayments' minimum for a coin, in USD cents (fixed rate, fee paid by the buyer), kept in
 // memory for 30 minutes. Read on a GET or by the payout job, never in a POST.
 const minCache = new Map();
 async function refreshMinimum(id, opts = {}) {
   const k = coin(id); if (!k) return null;
-  const r = await call('GET', '/min-amount', { query: { currency_from: k.code, currency_to: k.code, fiat_equivalent: 'usd', is_fixed_rate: 'true', is_fee_paid_by_user: 'false' }, ...opts });
+  const r = await call('GET', '/min-amount', { query: { currency_from: k.code, currency_to: k.code, fiat_equivalent: 'usd', is_fixed_rate: 'true', is_fee_paid_by_user: 'true' }, ...opts });
   const fiat = units(r.json?.fiat_equivalent);
   if (r.status !== 200 || fiat === null) return null;
   // Rounded up to the cent.
@@ -355,19 +370,28 @@ function decide(order, pid, api) {
   if (n.creditedPaymentId && n.creditedPaymentId !== pid) return { extra: true, paid };
   return { credit: true, paid, due, overpaid: paid > due ? paid - due : 0n };
 }
-// NOWPayments' fee on a forwarded payment, from its own figures: what was paid less what was
-// forwarded (outcome_amount, in the same coin), valued at the payment's own rate (order total /
-// amount asked). Nothing is assumed: missing or inconsistent figures make it "unknown".
+// What a payment cost TokenBlox. The buyer pays every fee (fee paid by user), so TokenBlox's cost
+// should be nothing: NOWPayments forwards at least the price in the coin (NOWPayments' own estimate
+// of the order total without fees, taken when the invoice was made). If it forwards less, the
+// difference is TokenBlox's cost: it is never hidden. It is booked as a provider fee with the
+// settlement, and the owner is told (feeOf returns shortfall). What the buyer paid in fees is shown
+// too (buyerFee: amount asked less the price in the coin). Missing or inconsistent figures make it
+// "unknown" (the owner enters the cost).
 function feeOf(order, api) {
   const total = Number(order.totalCents || order.priceCents), k = coin(order.cryptoCoin);
   const paid = units(api.actually_paid), due = units(api.pay_amount), out = units(api.outcome_amount);
+  const price = units(order.nowpayments?.estimate?.amount);
   if (paid === null || due === null || out === null || due <= 0n || !(total > 0)) return { status: 'unknown', reason: 'NOWPayments did not report the amount paid, asked and forwarded.' };
   if (String(api.outcome_currency || '').toLowerCase() !== k.code) return { status: 'unknown', reason: 'The payment was forwarded in ' + String(api.outcome_currency || 'an unknown coin') + ', not ' + k.code + '.' };
   if (out > paid) return { status: 'unknown', reason: 'NOWPayments reports forwarding more than was paid.' };
-  const kept = paid - out;
-  const cents = Number((BigInt(total) * kept * 2n + due) / (due * 2n));
-  if (cents >= total) return { status: 'unknown', reason: 'The fee would be the whole payment.' };
-  return { status: 'ok', feeCents: cents, paid: unitsText(paid), forwarded: unitsText(out), coin: k.id };
+  if (price === null || price <= 0n) return { status: 'unknown', reason: 'The price in ' + k.code + ' (NOWPayments\' estimate when the invoice was made) is not known, so whether the full price arrived cannot be checked.' };
+  const base = { paid: unitsText(paid), asked: unitsText(due), forwarded: unitsText(out), price: unitsText(price), buyerFee: due > price ? unitsText(due - price) : '0', coin: k.id };
+  if (out >= price) return { status: 'ok', feeCents: 0, shortfallCents: 0, ...base };
+  // Less than the price arrived: valued at the price's own rate (order total / price in the coin),
+  // rounded up so TokenBlox's books never show more than it has.
+  const cents = Number((BigInt(total) * (price - out) + price - 1n) / price);
+  if (cents >= total) return { status: 'unknown', reason: 'NOWPayments forwarded almost nothing of the price.' };
+  return { status: 'ok', feeCents: cents, shortfallCents: cents, shortfall: unitsText(price - out), ...base };
 }
 
 // ---------------- settlement proof (the payout transaction on the blockchain) ----------------
@@ -565,9 +589,11 @@ function applyAnswer(db, payments, a, nowMs) {
   if (api.payout_hash) n.payoutHash = String(api.payout_hash).slice(0, 100);
   else delete p.done;
   delete n.review;
-  // NOWPayments' fee: a problem with it never undoes the credit; the owner is told and enters it.
+  // TokenBlox's cost (nothing when NOWPayments forwarded the full price): a problem with it never
+  // undoes the credit; the owner is told, and a shortfall is booked openly with the settlement.
   n.fee = { ...feeOf(order, api), at: new Date(nowMs).toISOString() };
-  if (n.fee.status !== 'ok') flagOwner(db, order, 'nowpayments_fee_unknown', 'Order ' + order.id + ': ' + n.fee.reason + ' The payment settles once you record NOWPayments\' fee in Admin → Finance → NOWPayments.');
+  if (n.fee.status !== 'ok') flagOwner(db, order, 'nowpayments_fee_unknown', 'Order ' + order.id + ': ' + n.fee.reason + ' The payment settles once you record TokenBlox\'s cost for it in Admin → Finance → NOWPayments.');
+  else if (n.fee.shortfallCents > 0) flagOwner(db, order, 'nowpayments_fee_shortfall', 'Order ' + order.id + ': the buyer paid ' + n.fee.asked + ' ' + k.code + ' (price plus fees), but NOWPayments forwarded ' + n.fee.forwarded + ' ' + k.code + ', ' + n.fee.shortfall + ' ' + k.code + ' less than the price (' + n.fee.price + '). The difference, about $' + usdText(n.fee.shortfallCents) + ', is booked as a provider fee when the payment settles. Ask NOWPayments about it.');
   if (d.overpaid > 0n) {
     recordOwed(db, order, { paymentId: a.pid, coin: k.id, amount: unitsText(d.overpaid), kind: 'overpaid', nowMs });
     flagOwner(db, order, 'nowpayments_overpaid', 'Order ' + order.id + ' was overpaid by ' + unitsText(d.overpaid) + ' ' + k.code + '. The Tokens for the order were added; the difference is recorded as owed back: return it from the wallet by hand, then record it in Admin → Finance → NOWPayments.');
@@ -653,8 +679,10 @@ function recordManualRefund(db, actor, orderId, reason, nowMs = Date.now()) {
   ownerAudit(db, actor, 'manual_refund', o, why, before, { status: o.status, owedTokens: x ? x.tokens : 0 });
   return { ok: true, order: o, exposure: x || null };
 }
-// NOWPayments' fee for a payment whose figures were unclear, as the owner reads it in NOWPayments:
-// TokenBlox's cost in dollars. The payment may then settle; the fee is booked with the settlement.
+// TokenBlox's cost for a payment whose figures were unclear: what NOWPayments forwarded short of
+// the price, in dollars, as the owner reads it in NOWPayments (0 when the full price arrived; the
+// buyer's own fees are never TokenBlox's). The payment may then settle; it is booked with the
+// settlement.
 function resolveFee(db, actor, orderId, feeDollars, reason, nowMs = Date.now()) {
   if (!isOwner(actor)) return { error: 'Only the owner can record a fee.' };
   const o = npOrder(db, orderId);
@@ -662,7 +690,7 @@ function resolveFee(db, actor, orderId, feeDollars, reason, nowMs = Date.now()) 
   if (o.nowpayments.fee?.status === 'ok') return { error: 'This payment\'s fee is already recorded.' };
   const total = Number(o.totalCents || o.priceCents), raw = String(feeDollars ?? '').trim();
   const cents = /^\d+(\.\d{1,2})?$/.test(raw) ? Math.round(Number(raw) * 100) : NaN;
-  if (!Number.isSafeInteger(cents) || cents < 0 || cents >= total) return { error: 'Enter NOWPayments\' fee in dollars, from 0 up to less than the order total.' };
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents >= total) return { error: 'Enter how much of the price did not arrive, in dollars (0 when the full price arrived), less than the order total.' };
   const why = cleanReason(reason);
   if (why.length < 10) return { error: 'Write where the figure comes from (at least 10 characters).' };
   const before = { fee: o.nowpayments.fee || null };

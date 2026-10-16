@@ -12,12 +12,18 @@
 //   5. The invoice: refused when NOWPayments answers with another host, order or coin; the API key
 //      never appears in an error; the minimum amount refuses a package below it.
 //   6. Deciding: every status and every mismatch (pure).
-//   7. NOWPayments' fee from its own figures, and when it is unknown.
+//   7. Customer-paid fees: TokenBlox's cost is nothing when the full price arrives; anything
+//      forwarded short of the price is TokenBlox's cost, measured exactly and never hidden.
 //   8. Bitcoin settlement proof on two APIs (verified, waiting, refused, a payout shared by two
 //      orders, a payout too small for the orders that name it).
 //   9. The job: one run at a time; a payment unfinished after 7 days goes to the owner once.
 //  10. Owner tools refuse anyone else, and check their input.
 //  11. Holdings read NOWPayments' payout wallets and leave out money owed back.
+//  12. Customer-paid fees end to end, Bitcoin and USDT ERC-20 each on its own: a $10 package is
+//      paid as $10 plus every fee, credits exactly 10 Tokens, and settles at exactly $10 once the
+//      $10 is proven to have reached the wallet on its chain; the buyer's fees never touch the
+//      books; a payment short of the fees buys nothing; a shortfall NOWPayments forwards is booked
+//      as a provider fee and the owner is told.
 //
 //   node scripts/nowpayments-smoke.js
 const crypto = require('crypto');
@@ -161,7 +167,13 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     const slow = await np.createInvoice(r.order, U(db, OWNER), { fetchImpl: async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; } });
     ok(/timeout/.test(slow.error), 'a timeout is reported, nothing stored');
     const good = await np.createInvoice(r.order, U(db, OWNER), { fetchImpl: api.fetchImpl });
-    eq([good.record.coin, good.record.payCurrency, api.invoices.get(good.record.invoiceId).price_amount, api.invoices.get(good.record.invoiceId).order_description], ['BTC', 'btc', 25, 'TokenBlox business deposit ' + r.order.id], 'a deposit invoice in Bitcoin for exactly $25');
+    const sent = api.invoices.get(good.record.invoiceId);
+    eq([good.record.coin, good.record.payCurrency, sent.price_amount, sent.price_currency, sent.order_description], ['BTC', 'btc', 25, 'usd', 'TokenBlox business deposit ' + r.order.id], 'a deposit invoice in Bitcoin for exactly $25');
+    eq([sent.is_fee_paid_by_user, sent.is_fixed_rate, good.record.feePaidByUser], [true, true, true], 'the buyer pays every fee (fee paid by user, which is always fixed rate)');
+    eq(np.units(good.record.estimate?.amount), np.units(help.quoteText(2500, 'btc').price), 'the price in Bitcoin without fees (NOWPayments\' estimate) is kept with the invoice');
+    ok(/fees paid by the buyer/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', is_fee_paid_by_user: false })).error || ''), 'an invoice NOWPayments made without "fee paid by user" is refused');
+    const noEstimate = await np.createInvoice(r.order, U(db, OWNER), { fetchImpl: async (url, o2) => (String(url).includes('/estimate') ? { status: 500, text: async () => '{}' } : api.fetchImpl(url, o2)) });
+    ok(noEstimate.record && noEstimate.record.estimate === null, 'without NOWPayments\' estimate the invoice is still made (the price check then goes to the owner)');
     api.min.usdterc20 = 15.004;
     eq(await np.refreshMinimum('USDT', { fetchImpl: api.fetchImpl }), 1501, 'the minimum is rounded up to the cent');
     ok(np.belowMinimum({ totalCents: 1299 }, np.knownMinimum('USDT')) && !np.belowMinimum({ totalCents: 1501 }, np.knownMinimum('USDT')), 'a $12.99 order is below it, $15.01 is not');
@@ -195,15 +207,25 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     ok(d(null).wait === undefined && np.decide(o, '1', null).wait, 'no answer: wait');
   }
 
-  // ---------------- 7. the fee ----------------
+  // ---------------- 7. customer-paid fees: TokenBlox's cost ----------------
   {
-    const o = { totalCents: 1299, cryptoCoin: 'USDT' };
-    eq(np.feeOf(o, { actually_paid: '12.99', pay_amount: '12.99', outcome_amount: '12.89', outcome_currency: 'usdterc20' }).feeCents, 10, '0.10 USDT kept of 12.99 = 10¢');
-    eq(np.feeOf({ totalCents: 5000, cryptoCoin: 'BTC' }, { actually_paid: '0.0008', pay_amount: '0.0008', outcome_amount: '0.000792', outcome_currency: 'btc' }).feeCents, 50, '1% kept of $50 in BTC = 50¢');
-    eq(np.feeOf(o, { actually_paid: '20', pay_amount: '12.99', outcome_amount: '19.90', outcome_currency: 'usdterc20' }).feeCents, 10, 'an overpayment does not change the fee');
-    ok(np.feeOf(o, { actually_paid: '12.99', pay_amount: '12.99', outcome_amount: '12.89', outcome_currency: 'btc' }).status === 'unknown', 'forwarded in another coin: unknown');
-    ok(np.feeOf(o, { actually_paid: '12.99', pay_amount: '12.99', outcome_amount: '13', outcome_currency: 'usdterc20' }).status === 'unknown', 'forwarded more than paid: unknown');
-    ok(np.feeOf(o, { actually_paid: '12.99', pay_amount: '12.99', outcome_currency: 'usdterc20' }).status === 'unknown', 'no forwarded amount: unknown');
+    const o = { totalCents: 1299, cryptoCoin: 'USDT', nowpayments: { estimate: { amount: '12.99' } } };
+    const usdt = (x) => np.feeOf(o, { actually_paid: '14.18485', pay_amount: '14.18485', outcome_amount: '12.99', outcome_currency: 'usdterc20', ...x });
+    let f = usdt({});
+    eq([f.status, f.feeCents, f.shortfallCents, f.buyerFee], ['ok', 0, 0, '1.19485'], 'the buyer paid 1.19485 USDT of fees on top; the full price arrived: TokenBlox\'s cost is $0');
+    f = usdt({ outcome_amount: '13.10' });
+    eq([f.feeCents, f.shortfallCents], [0, 0], 'more than the price arriving is never a cost');
+    f = usdt({ outcome_amount: '12.89' });
+    eq([f.status, f.feeCents, f.shortfallCents, f.shortfall], ['ok', 10, 10, '0.1'], '0.10 USDT short of the price: a 10¢ cost, named as a shortfall');
+    f = usdt({ outcome_amount: '12.989999' });
+    eq(f.feeCents, 1, 'even a millionth short is counted (rounded up to a cent: the books never show more than arrived)');
+    const btc = { totalCents: 1000, cryptoCoin: 'BTC', nowpayments: { estimate: { amount: '0.00016' } } };
+    f = np.feeOf(btc, { actually_paid: '0.00016740', pay_amount: '0.00016740', outcome_amount: '0.00015840', outcome_currency: 'btc' });
+    eq([f.feeCents, f.shortfall], [10, '0.0000016'], 'Bitcoin: 160 sats of 16,000 short of $10 = 10¢, at the price\'s own rate');
+    ok(usdt({ outcome_currency: 'btc' }).status === 'unknown', 'forwarded in another coin: unknown');
+    ok(usdt({ outcome_amount: '15' }).status === 'unknown', 'forwarded more than was paid: unknown');
+    ok(usdt({ outcome_amount: undefined }).status === 'unknown', 'no forwarded amount: unknown');
+    ok(np.feeOf({ ...o, nowpayments: {} }, { actually_paid: '14.18485', pay_amount: '14.18485', outcome_amount: '12.99', outcome_currency: 'usdterc20' }).status === 'unknown', 'no recorded price in the coin: unknown (never assumed)');
   }
 
   // ---------------- 8. Bitcoin settlement proof ----------------
@@ -329,6 +351,85 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     eq(holdings.sources(), ['usdt_wallets'], 'NOWPayments\' USDT wallet is read once Ethereum is set up (no payout wallet needed)');
     delete process.env.ETH_RPC_URL;
     ok(!JSON.stringify(holdings.LABELS).includes('Plisio'), 'Plisio\'s balance is no longer a source');
+  }
+
+  // ---------------- 12. customer-paid fees end to end, each coin on its own ----------------
+  for (const id of ['BTC', 'USDT']) {
+    const db = world();
+    db.settings.finance.packages = [{ id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }];
+    const code = id === 'BTC' ? 'btc' : 'usdterc20', q = help.quoteText(1000, code), coinName = id === 'BTC' ? 'Bitcoin' : 'USDT';
+    // The blockchain each coin settles on (stand-ins: two Bitcoin APIs; one Ethereum node).
+    const chain = new Map();
+    const res = (status, body) => ({ ok: status === 200, status, json: async () => body, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+    const realFetch = globalThis.fetch;
+    const usdtCheck = require('../lib/usdtCheck');
+    globalThis.fetch = async (url, opts = {}) => {
+      const u = new URL(url);
+      if (u.host === '127.0.0.1:2') {
+        const { id: rid, method, params } = JSON.parse(opts.body);
+        const t = chain.get(String(params?.[0] || '').toLowerCase());
+        const result = method === 'eth_chainId' ? '0x1' : method === 'eth_blockNumber' ? '0x' + (1000).toString(16) : method === 'eth_getTransactionReceipt' ? (t ? t.receipt : null) : method === 'eth_getBlockByNumber' ? { number: params[0], timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) } : null;
+        return res(200, { jsonrpc: '2.0', id: rid, result });
+      }
+      if (u.host === '127.0.0.1:1') {
+        const p = u.pathname.slice(2);
+        if (p === '/blocks/tip/height') return res(200, '900100');
+        const m = p.match(/^\/tx\/([0-9a-f]{64})$/);
+        return m && chain.get(m[1]) ? res(200, chain.get(m[1])) : res(404, 'Transaction not found');
+      }
+      return realFetch(url, opts);
+    };
+    Object.assign(process.env, { BTC_API_URL: 'http://127.0.0.1:1/a', BTC_API_URL_2: 'http://127.0.0.1:1/b', ETH_RPC_URL: 'http://127.0.0.1:2/' });
+    // NOWPayments' payout reaches the wallet with exactly what it reported forwarding.
+    const toWallet = (rec) => {
+      if (id === 'BTC') chain.set(rec.payout_hash, { txid: rec.payout_hash, vin: [{ txid: 'aa'.repeat(32), vout: 0, prevout: { scriptpubkey_address: 'bc1qnowpaymentshot', value: 99999999 } }], vout: [{ scriptpubkey_address: NP_BTC, scriptpubkey_type: 'v0_p2wpkh', value: Number(np.units(String(rec.outcome_amount)) / 10n ** 10n) }], fee: 300, status: { confirmed: true, block_height: 900000, block_hash: 'bb'.repeat(32), block_time: Math.floor(Date.now() / 1000) } });
+      else chain.set(rec.payout_hash.toLowerCase(), { receipt: { transactionHash: rec.payout_hash, status: '0x1', blockNumber: '0x' + (980).toString(16), logs: [{ address: usdtCheck.USDT_CONTRACT, topics: [usdtCheck.TRANSFER_TOPIC, usdtCheck.topicFor('0x' + '22'.repeat(20)), usdtCheck.topicFor(NP_USDT)], data: '0x' + (np.units(String(rec.outcome_amount)) / 10n ** 12n).toString(16).padStart(64, '0'), removed: false }] } });
+    };
+    const sync = (mins) => np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:1/') ? globalThis.fetch(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + mins * 60000 });
+    try {
+      ok(np.proofReady(id), coinName + ': the settlement check reads its chain');
+      // The pop-up and the order page say who pays the fees before anything is sent.
+      const pop = String(require('../lib/v9html').tokenPopup(db, U(db, ALPHA)));
+      const o = await order(db, api, id);
+      const page = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o));
+      ok(/plus every fee/.test(page) && page.includes(q.price.replace(/0+$/, '').replace(/\.$/, '')) && /service fee \(1\.5% for these payments\) and the network fees/.test(page) && /You get<\/dt><dd>10 Tokens/.test(page), coinName + ': before paying, the order page shows the price in the coin, that NOWPayments\' fee and the network fees come on top, and exactly 10 Tokens');
+      ok(/every fee/.test(pop) || !/pay-crypto-note/.test(pop), 'the Buy pop-up says the buyer pays every fee (when crypto is offered)');
+      eq(o.totalCents, 1000, coinName + ': the order is $10, with no surcharge from TokenBlox');
+      // Paid the price but not the fees: nothing is credited.
+      const shortOfFees = api.pay(o, { paid: q.price });
+      ipn(db, shortOfFees);
+      await sync(3);
+      eq([o.status, finance.poolBalances(db, ALPHA.id).funded + finance.poolBalances(db, ALPHA.id).funded_pending], ['created', 0], coinName + ': the price without the fees buys no Tokens');
+      // The full total (price + service fee + network fee).
+      const o2 = await order(db, api, id);
+      const rec = api.pay(o2, {});
+      eq([np.units(String(rec.pay_amount)), np.units(String(rec.outcome_amount))], [np.units(q.total), np.units(q.price)], coinName + ': the buyer is asked ' + q.total + ' (price ' + q.price + ' + fee ' + q.service + ' + network ' + q.network + '); the price is forwarded');
+      ipn(db, rec);
+      toWallet(rec);
+      await sync(6);
+      eq([o2.status, finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, ALPHA.id).funded_pending], ['cleared', 1000, 0], coinName + ': exactly 10 Tokens, settled and usable');
+      ok(o2.settledAt && o2.nowpayments.proof?.state === 'verified', coinName + ': settled only after the $10 was proven on its chain: ' + o2.nowpayments.proof?.reason);
+      eq([o2.nowpayments.fee.feeCents, o2.nowpayments.fee.buyerFee], [0, np.unitsText(np.units(q.total) - np.units(q.price))], coinName + ': TokenBlox\'s cost $0; the buyer\'s fees are recorded as the buyer\'s');
+      eq([journal.balance(db, 'provider:nowpayments:settled'), journal.balance(db, 'provider:nowpayments:clearing'), journal.balance(db, 'expense:provider_fees')], [1000, 0, 0], coinName + ': TokenBlox received exactly $10; no fee is booked against it');
+      const sold = journal.journal(db).filter((e) => e.refs?.orderId === o2.id);
+      ok(sold.every((e) => !(e.lines || []).some((l) => /fee/.test(l.account))), coinName + ': no fee line anywhere in this sale\'s entries');
+      const view = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o2));
+      ok(view.includes(String(rec.pay_amount)) && /price plus fees/.test(view) && /: NOWPayments&#39;? ?service fee|NOWPayments' service fee and the network fees/.test(view), coinName + ': after paying, the order page shows the total sent and the fees in it');
+      // NOWPayments forwards less than the price: TokenBlox's cost, booked openly, owner told.
+      const o3 = await order(db, api, id);
+      const shortRec = api.pay(o3, { shortfall: id === 'BTC' ? '0.00000160' : '0.100000' });
+      ipn(db, shortRec);
+      toWallet(shortRec);
+      await sync(9);
+      eq([o3.status, o3.nowpayments.fee.shortfallCents], ['cleared', 10], coinName + ': the buyer paid in full, so the Tokens are theirs; 10¢ of the price did not arrive');
+      ok((db.finance.riskFlags || []).some((x) => x.type === 'nowpayments_fee_shortfall' && x.detail.includes(o3.id)), coinName + ': the owner is told');
+      eq([journal.balance(db, 'provider:nowpayments:settled'), journal.balance(db, 'expense:provider_fees')], [1990, 10], coinName + ': settled money is what really arrived ($9.90); the 10¢ is a visible provider fee, never hidden');
+      eq(journal.verify(db), [], coinName + ': the books balance');
+      eq(economy.backingIssues(db), [], coinName + ': every Token is backed');
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of ['BTC_API_URL', 'BTC_API_URL_2', 'ETH_RPC_URL']) delete process.env[k];
+    }
   }
 
   eq(finance.poolIssues(world()), [], 'pools fine');

@@ -19,7 +19,10 @@ const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider
 
 // Crypto (NOWPayments) payment details: what NOWPayments reported (coin, network, amounts, status).
 // Only the server's verified record is shown; Tokens are added only when lib/nowpayments.js has
-// confirmed the payment with NOWPayments' API.
+// confirmed the payment with NOWPayments' API. The buyer pays every fee (owner decision, October
+// 2026): before NOWPayments' page opens this shows the price, its value in the coin (NOWPayments'
+// estimate, without fees) and that NOWPayments' service fee and the network fees come on top; once
+// NOWPayments has made the payment, the exact total to send and the fees in it.
 const CRYPTO_STATUS = { waiting: 'Waiting for your payment', confirming: 'Payment seen, waiting for confirmations', confirmed: 'Confirmed on the network, being processed', sending: 'Confirmed, being forwarded', partially_paid: 'Partly paid (not enough)', finished: 'Paid', failed: 'Failed', refunded: 'Refunded to you', expired: 'Expired (no payment in time)' };
 function cryptoPanel(order) {
   const np = require('./nowpayments');
@@ -27,11 +30,25 @@ function cryptoPanel(order) {
   const open = order.status === 'created' && !order.abandonedAt && np.openInvoice(order);
   const pays = np.paymentsOf(order);
   const p = pays.find((x) => x.id === n.creditedPaymentId) || pays[pays.length - 1] || {};
-  const rows = [['Coin', k.label || order.cryptoCoin], ['Network', k.network || ''], ['Status', n.invoiceId ? (p.status ? CRYPTO_STATUS[p.status] || p.status : 'Waiting for your payment') : 'Payment page not created yet'], ['To pay', p.payAmount ? p.payAmount + ' ' + (k.id || '') : 'Shown on NOWPayments\' page'], ['Received', p.actuallyPaid ? p.actuallyPaid + ' ' + (k.id || '') : '—']];
+  const total = Number(order.totalCents || order.priceCents);
+  const price = np.units(n.estimate?.amount), asked = np.units(p.payAmount);
+  const fee = price !== null && asked !== null && asked > price ? asked - price : null;
+  const approx = (u) => (price && price > 0n ? ' (about ' + usd(Number(BigInt(total) * u / price)) + ')' : '');
+  const what = order.kind === 'capital' ? 'a business deposit of ' + usd(order.priceCents) : money(order.tokens) + (order.bonusTokens ? ' + bonus' : '');
+  const rows = [
+    ['You get', what],
+    ['Price', usd(total)],
+    ['Price in ' + (k.id || 'crypto'), price !== null ? np.unitsText(price) + ' ' + (k.id || '') + ' (NOWPayments\' estimate, before fees)' : 'Shown on NOWPayments\' page'],
+    ['Fees (paid by you)', fee !== null ? np.unitsText(fee) + ' ' + (k.id || '') + approx(fee) + ': NOWPayments\' service fee and the network fees' : 'Added on top of the price: NOWPayments\' service fee (1.5% for these payments) and the network fees. NOWPayments shows the exact amount before you send.'],
+    ['Total to send', asked !== null ? p.payAmount + ' ' + (k.id || '') + ' (price plus fees)' : 'Shown on NOWPayments\' page before you pay, locked for 10 minutes'],
+    ['Network', k.network || ''],
+    ['Status', n.invoiceId ? (p.status ? CRYPTO_STATUS[p.status] || p.status : 'Waiting for your payment') : 'Payment page not created yet'],
+    ['Received', p.actuallyPaid ? p.actuallyPaid + ' ' + (k.id || '') : '—']
+  ];
   return `<dl class="crypto-invoice">${rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(String(d))}</dd></div>`).join('')}</dl>
       ${order.status === 'created' && !order.abandonedAt && !n.invoiceId ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to NOWPayments to pay in ${esc(k.label || 'crypto')}</a></p>` : ''}
-      ${open ? `<p><a class="button primary" href="${esc(open)}" rel="noopener">Open the NOWPayments payment page</a></p>` : ''}
-      <p class="muted">Send exactly the amount NOWPayments shows, on the ${esc(k.network || 'shown')} network only, while its price is locked. A payment that is short is not accepted (the money is returned by hand). Tokens are added once NOWPayments confirms the payment to TokenBlox, not when you return to this page.</p>
+      ${open ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to NOWPayments to pay</a></p>` : ''}
+      <p class="muted">You pay the price plus every fee: NOWPayments' service fee and the network fees. Send exactly the total NOWPayments shows, on the ${esc(k.network || 'network shown')} only, while its price is locked; if your wallet or exchange takes its own fee when sending, add it, because a payment that is short of the total buys no Tokens (the money is returned by hand). You get exactly ${esc(what)}. Tokens are added once NOWPayments confirms the payment to TokenBlox, not when you return to this page.</p>
       ${owedText(order, k, np.owedOf(order), np.OWED_KINDS, 'received')}`;
 }
 // A Plisio order (Plisio was removed, October 2026): what is known about it, read only.

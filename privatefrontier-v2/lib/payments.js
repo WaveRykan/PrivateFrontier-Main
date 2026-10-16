@@ -57,8 +57,11 @@ const PROVIDERS = {
   // never counts as live. Business deposits (kind 'capital') are the owner's alone. Its signed
   // notifications are only hints; every payment is confirmed through NOWPayments' authenticated
   // API by nowpayments.sync before Tokens are added.
+  // The buyer pays NOWPayments' fees and the network fees directly (fee paid by user), so TokenBlox
+  // never adds a surcharge for them or absorbs them (economy.purchaseFee).
   nowpayments: {
     label: 'Crypto (NOWPayments)',
+    customerPaysFees: true,
     get live() { return require('./nowpayments').live(); },
     enabled: () => require('./nowpayments').enabled(),
     allowedFor: (db, user, kind) => require('./nowpayments').allowedFor(db, user, kind),

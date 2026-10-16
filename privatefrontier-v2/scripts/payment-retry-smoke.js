@@ -268,12 +268,17 @@ async function withInvoice(db, api, r) {
   const orderOf = (id) => live().finance.orders.find((o) => o.id === id);
   const post = (pkg, coin = 'BTC') => request('POST', '/wallet/buy', { form: { packageId: pkg, kind: 'tokens', acceptTerms: '1', provider: 'nowpayments:' + coin } });
   const idOf = (r) => (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+  // The first visit to a payment page makes the invoice and shows the order page (the price and the
+  // fees the buyer pays on top); "Continue" visits it again and opens NOWPayments' page.
+  const openPay = async (loc) => { const first = await request('GET', loc); return first.location === loc.replace(/\/pay$/, '') ? request('GET', loc) : first; };
   try {
     await waitFor(async () => [200, 302, 303].includes((await request('GET', '/login')).status), 20000, 'server start');
     // B1. Buy, open the invoice, retry the same purchase: same order, same invoice.
     const b1 = await post('pkg_10');
     const id1 = idOf(b1);
     ok(/\/pay$/.test(b1.location), 'the purchase goes to its payment page: ' + b1.location + ' ' + msgOf(b1));
+    const review = await request('GET', b1.location);
+    eq(review.location, '/wallet/orders/' + id1, 'the first visit makes the invoice and shows the order page with the price and fees');
     const p1 = await request('GET', b1.location);
     ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p1.location), 'NOWPayments\' invoice opens');
     const b1again = await post('pkg_10');
@@ -290,7 +295,7 @@ async function withInvoice(db, api, r) {
       const b = await post('pkg_10');
       const id = idOf(b);
       ok(id && id !== prev && /\/pay$/.test(b.location), 'retry ' + (i + 1) + ' starts a new payment at once: ' + msgOf(b));
-      const p = await request('GET', b.location);
+      const p = await openPay(b.location);
       ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p.location), 'retry ' + (i + 1) + ' opens a new invoice: ' + p.location + ' ' + msgOf(p));
       prev = id;
     }
@@ -304,11 +309,11 @@ async function withInvoice(db, api, r) {
     const c8 = await request('POST', '/wallet/orders/' + prev + '/cancel', { form: {} });
     ok(/Payment cancelled/.test(msgOf(c8)), 'cancel the eighth');
     const b9 = await post('pkg_20');
-    const p9 = await request('GET', b9.location);
+    const p9 = await openPay(b9.location);
     ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p9.location), 'the ninth page opens');
     await request('POST', '/wallet/orders/' + idOf(b9) + '/cancel', { form: {} });
     const b10 = await post('pkg_5');
-    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test((await request('GET', b10.location)).location), 'the tenth page opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test((await openPay(b10.location)).location), 'the tenth page opens');
     await request('POST', '/wallet/orders/' + idOf(b10) + '/cancel', { form: {} });
     const before11 = api.invoices.size;
     const b11 = await post('pkg_10', 'USDT');

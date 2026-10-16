@@ -274,7 +274,8 @@ function launchReady(db) {
     const o1 = await order(db, api, ALPHA);
     eq(o1.totalCents, 1299, 'the order is the package price (TokenBlox pays NOWPayments\' fee: no surcharge)');
     const inv = api.invoices.get(o1.nowpayments.invoiceId);
-    eq([inv.price_amount, inv.price_currency, inv.pay_currency, inv.order_id, inv.is_fixed_rate, inv.is_fee_paid_by_user, inv.ipn_callback_url], [12.99, 'usd', 'usdterc20', o1.id, true, false, 'https://tokenblox.example/api/payments/webhook/nowpayments'], 'invoice: the exact USD total, USDT ERC-20 only, fixed rate, fee paid by TokenBlox, TokenBlox\'s notification address');
+    eq([inv.price_amount, inv.price_currency, inv.pay_currency, inv.order_id, inv.is_fixed_rate, inv.is_fee_paid_by_user, inv.ipn_callback_url], [12.99, 'usd', 'usdterc20', o1.id, true, true, 'https://tokenblox.example/api/payments/webhook/nowpayments'], 'invoice: the exact USD total, USDT ERC-20 only, fixed rate, every fee paid by the buyer, TokenBlox\'s notification address');
+    const q = npHelp.quoteText(1299, 'usdterc20');
     ok(/^https:\/\/nowpayments\.io\//.test(o1.nowpayments.invoiceUrl) && payments.reusable(o1), 'the payment page is on nowpayments.io and a retry goes back to it');
     const p1 = paidAtNp(db, api, o1, { mined: false });
     eq(np.receiveIpn(db, p1.raw, p1.headers, '127.0.0.1').message, 'Already recorded.', 'a repeated notification is recognised');
@@ -283,18 +284,19 @@ function launchReady(db) {
     eq(o1.status, 'captured', 'confirmed through NOWPayments\' API');
     eq(finance.poolBalances(db, ALPHA.id).funded_pending, 1000, '10 Tokens credited once, clearing (no business funds yet: not instant)');
     eq(journal.journal(db).filter((e) => e.idemKey === 'order:' + o1.id + ':captured').length, 1, 'one capture in the journal');
-    eq([o1.nowpayments.fee?.status, o1.nowpayments.fee?.feeCents], ['ok', 10], 'NOWPayments\' fee from its own figures: 0.10 of 12.99 USDT kept = 10¢');
+    eq([o1.nowpayments.fee?.status, o1.nowpayments.fee?.feeCents, o1.nowpayments.fee?.buyerFee], ['ok', 0, '1.19485'], 'the buyer paid ' + q.total + ' USDT (12.99 + 1.5% fee ' + q.service + ' + network ' + q.network + '); the full price arrived: TokenBlox\'s cost $0');
+    eq(String(p1.rec.pay_amount), '14.18485', 'NOWPayments asked the buyer for the price plus every fee');
     ok(!o1.settledAt && o1.nowpayments.proof?.state === 'pending', 'not settled while the payout to the wallet is unconfirmed: ' + JSON.stringify(o1.nowpayments.proof));
     chain.mineTx(p1.rec.payout_hash, 980, Math.ceil(Date.now() / 1000));
     await runSync(db, api, later());
     ok(o1.settledAt, 'settled once the payout to TokenBlox\'s wallet is confirmed on Ethereum');
     eq([finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, ALPHA.id).funded_pending], [1000, 0], 'Alpha\'s Tokens are cleared: usable for cash matches');
-    eq(journal.balance(db, 'expense:provider_fees'), 10, 'the fee is booked once, with the settlement');
-    eq(journal.balance(db, 'provider:nowpayments:settled'), 1289, 'settled money = what reached the wallet');
+    eq(journal.balance(db, 'expense:provider_fees'), 0, 'no fee is booked against TokenBlox: the buyer paid them all');
+    eq(journal.balance(db, 'provider:nowpayments:settled'), 1299, 'settled money = the full $12.99 that reached the wallet');
     // Forged, unsigned and altered notifications are refused and change nothing.
     eq(np.receiveIpn(db, p1.raw, { 'x-nowpayments-sig': sigOf(JSON.parse(p1.raw), 'not-the-ipn-secret-0123456789') }, '127.0.0.1').status, 401, 'wrong secret refused');
     eq(np.receiveIpn(db, p1.raw, {}, '127.0.0.1').status, 401, 'no signature refused');
-    eq(np.receiveIpn(db, p1.raw.replace('"actually_paid":12.99', '"actually_paid":99'), p1.headers, '127.0.0.1').status, 401, 'a body changed after signing is refused');
+    eq(np.receiveIpn(db, p1.raw.replace(/"actually_paid":[0-9.]+/, '"actually_paid":99'), p1.headers, '127.0.0.1').status, 401, 'a body changed after signing is refused');
     // Underpaid, even when NOWPayments' own tolerance calls it finished: no Tokens.
     const o2 = await order(db, api, BRAVO);
     paidAtNp(db, api, o2, { paid: '12.000000' });
@@ -333,10 +335,10 @@ function launchReady(db) {
     await runSync(db, api, later());
     eq(journal.journal(db).filter((e) => e.idemKey === 'order:' + o1.id + ':captured').length, 1, 'a second payment never credits twice');
     // Money received but not used for Tokens is owed back, never credited.
-    eq(np.view(db).owedOpen.map((r) => [r.order.id, r.owed.kind, r.owed.amount]), [[o1.id, 'extra', '12.99'], [o2.id, 'partial', '12'], [o3.id, 'partial', '3'], [o4.id, 'overpaid', '7.01'], [o5.id, 'repeat', '12.99'], [o6.id, 'review', '0.00020784'], [o7.id, 'review', '12.99']], 'each received-but-unused amount is owed back');
+    eq(np.view(db).owedOpen.map((r) => [r.order.id, r.owed.kind, r.owed.amount]), [[o1.id, 'extra', '14.18485'], [o2.id, 'partial', '12'], [o3.id, 'partial', '3'], [o4.id, 'overpaid', '5.81515'], [o5.id, 'repeat', '14.18485'], [o6.id, 'review', '0.00021596'], [o7.id, 'review', '14.18485']], 'each received-but-unused amount is owed back');
     const owed = np.view(db).owedOpen[0];
-    ok(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 12.99 USDT to the address Alpha gave Support').ok, 'the owner records a return');
-    eq(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 12.99 USDT to the address again').error, 'This amount is already returned.', 'once');
+    ok(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 14.18485 USDT to the address Alpha gave Support').ok, 'the owner records a return');
+    eq(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 14.18485 USDT to the address again').error, 'This amount is already returned.', 'once');
     // A lost notification: the owner adds the payment id from NOWPayments' dashboard; NOWPayments'
     // answer must still name this order.
     const o8 = await order(db, api, ALPHA);
@@ -1124,8 +1126,13 @@ async function partB() {
   async function checkout(who, location) {
     const id = (location.match(/ord_[a-f0-9]{16}/) || [])[0];
     assert.ok(id, 'order page: ' + location);
+    // First the order page: the price, its value in the coin and the fees the buyer pays on top.
+    const review = await get(who, '/wallet/orders/' + id + '/pay');
+    eq([review.status, review.location], [303, '/wallet/orders/' + id], 'the invoice is made, and the order page opens first: ' + msgOf(review));
+    const page = await get(who, review.location);
+    ok(/plus every fee/.test(page.body) && /NOWPayments(&#0?39;|') estimate, before fees/.test(page.body) && /Continue to NOWPayments to pay/.test(page.body), 'the order page shows the price, its value in the coin, that the fees come on top, and Continue');
     const pay = await get(who, '/wallet/orders/' + id + '/pay');
-    eq([pay.status, /^https:\/\/nowpayments\.io\/payment\/\?iid=\d+$/.test(pay.location)], [303, true], 'sent to the NOWPayments invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
+    eq([pay.status, /^https:\/\/nowpayments\.io\/payment\/\?iid=\d+$/.test(pay.location)], [303, true], 'Continue opens the NOWPayments invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
     return id;
   }
   async function npPays(id, opts = {}) {

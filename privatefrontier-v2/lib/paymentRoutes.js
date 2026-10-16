@@ -7,7 +7,8 @@
 //   POST /api/payments/webhook/nowpayments NOWPayments notifications (signature-checked hints;
 //                                          lib/nowpayments.js confirms each payment through
 //                                          NOWPayments' API before crediting)
-//   GET  /wallet/orders/:id/pay            creates the NOWPayments invoice and opens its page
+//   GET  /wallet/orders/:id/pay            creates the NOWPayments invoice and shows the order page
+//                                          with the price and fees; again, opens NOWPayments' page
 //   POST /wallet/orders/:id/cancel         the player gives up on a payment and can start again
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
@@ -202,7 +203,10 @@ async function handle(ctx) {
         return stillWaiting(o) ? np.openInvoice(o) : null;
       });
       if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
-      return redirect(res, url2), true;
+      // The buyer pays every fee: before NOWPayments' page opens, the order page shows the price,
+      // its value in the coin and that NOWPayments' fee and the network fees come on top
+      // ("Continue to NOWPayments" comes back here and opens the invoice).
+      return back('');
     }
     // An order made with a provider that was removed (Xsolla, PayDo, Plisio) never opens a payment page again.
     if (payments.RETIRED[order.provider]) return back(order.status === 'created' ? payments.discontinued(order) : '');

@@ -57,7 +57,8 @@ NOWPayments' notification requests must not be challenged. Add a rule that skips
    - `pay_currency btc` or `usdterc20` (the buyer cannot switch coin);
    - `order_id`: the order id;
    - `is_fixed_rate: true`: the coin amount is locked for about 10 minutes, so a price move never makes the buyer underpay;
-   - `is_fee_paid_by_user: false`: TokenBlox pays NOWPayments' fee and the buyer pays exactly the listed price;
+   - `is_fee_paid_by_user: true` (owner decision, October 2026: customers always pay every crypto payment fee): NOWPayments adds its service fee (1.5% for these payments) and the network fees to the amount the buyer sends, so the price itself is meant to reach TokenBlox. Fee paid by user always uses a fixed rate. TokenBlox refuses an invoice NOWPayments made without it.
+   - Before NOWPayments' page opens, the order page shows the price, its value in the coin (NOWPayments' estimate without fees, `GET /v1/estimate`, kept with the invoice), that NOWPayments' fee and the network fees come on top, and exactly how many Tokens the buyer gets; "Continue to NOWPayments" opens the invoice. NOWPayments' page shows the exact total before the buyer sends; once the payment exists the order page shows the total and the fees in it.
    - the notification address and the order page as the return addresses.
 3. **The minimum.** NOWPayments' minimum for the coin (`GET /v1/min-amount`) is checked first. A package below it is refused with a message ("choose the other coin or a bigger package"); nothing is charged.
 4. **Notifications.** NOWPayments posts to `/api/payments/webhook/nowpayments`. The signature (`x-nowpayments-sig`: HMAC-SHA512 with the IPN secret over the key-sorted JSON) is checked in constant time.
@@ -90,7 +91,12 @@ With custody off, `finished` means NOWPayments forwarded the money to the payout
 - it is not older than the order;
 - it has enough confirmations: USDT 12+ on every Ethereum node; Bitcoin 3+ on both APIs, in the same block.
 
-NOWPayments' fee (what was paid less what was forwarded, at the payment's own rate) is booked once, as `expense:provider_fees`, with the settlement. When its figures are unclear, the owner enters it.
+**Fees are the buyer's; TokenBlox checks every payment anyway.** NOWPayments does not promise in writing that the forwarded amount always equals the price (network fees are estimated when the payment is made). So each credited payment compares what NOWPayments forwarded (`outcome_amount`, then proven on the chain) with the price in the coin recorded with the invoice:
+- the full price or more arrived: TokenBlox's cost is $0, settled money is the full price, no fee line is booked;
+- less arrived: the difference, valued at the price's own rate and rounded up, is booked openly as `expense:provider_fees` with the settlement, and the owner is alerted (`nowpayments_fee_shortfall`); the buyer, who paid the full total, keeps the Tokens;
+- figures missing or inconsistent: the owner enters the shortfall by hand before the payment settles.
+A payment that covers the price but not the fees is underpaid: no Tokens, the money is owed back. Fees the buyer's own wallet or exchange takes when sending are the buyer's too.
+The site's "Payment fee" setting (surcharge or absorb) never applies to NOWPayments (`customerPaysFees`), so the buyer is never charged twice and TokenBlox never sets money aside for a fee it does not pay.
 
 When the checks are not set up, or a payout was set aside, the owner confirms in Admin → Finance → NOWPayments that the payment reached the wallet (with the transaction). Tokens then become usable after the clearing window (0 days by default).
 
@@ -100,7 +106,7 @@ The payout wallets are also read by the reserve check (`lib/holdings.js`, with `
 
 | Tool | When |
 |---|---|
-| Record fee | NOWPayments' fee for a payment was unclear |
+| Record shortfall | Whether the full price arrived was unclear: enter how much of the price did not arrive ($0 when it all arrived) |
 | It reached the wallet: settle | The blockchain check is not set up, or a payout was set aside after you checked it |
 | Check again | A set-aside payout should be checked again |
 | Record refund made by hand | You returned a paid order's money from the wallet: the normal refund rules take the Tokens back (spent Tokens become a debt with a payment hold) |
@@ -143,7 +149,7 @@ Nothing reads them any more. Keep `PUBLIC_URL`.
 
 Settings that are no longer used stay in the data and do nothing:
 - `settings.finance.plisioHeldCapCents`;
-- `providerFees.plisio`: enter NOWPayments' fee estimate under the provider name `nowpayments` in Admin → Finance → Fees for the margin estimates.
+- `providerFees.plisio` and any `providerFees.nowpayments`: NOWPayments' fees are the buyer's, so no fee estimate is used for it.
 
 ## 6. Going live (owner)
 

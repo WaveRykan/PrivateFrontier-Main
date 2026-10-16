@@ -1087,18 +1087,21 @@ const A = require('../lib/analytics');
   const db = shopDb();
   db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }];
   let est = econ.marginEstimates(db);
-  assert.ok(est.missing.some((m) => /NOWPayments fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing fees and taxes are listed, never assumed');
+  assert.ok(!est.missing.some((m) => /NOWPayments fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing taxes are listed, never assumed; NOWPayments\' fees are not TokenBlox\'s (the buyer pays them)');
   const five = est.rows.find((r) => r.packageId === 'pkg_5');
   assert.deepEqual([five.taxCents, five.backingCents, five.marginCents], [0, 500, 229], 'no rule: no tax assumed; $5 backing is not profit');
-  // Provider 5% + 2.5% method fee, VAT 27% included in the price (Hungary) and handled by the provider.
+  // VAT 27% included in the price (Hungary) and handled by the provider. A NOWPayments fee estimate
+  // the owner saved changes nothing: buyers pay NOWPayments' fees and the network fees themselves.
   fa.saveSettings(db, owner(db), { providerFeeName: 'nowpayments', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5' });
   db.settings.finance.taxRules = [{ country: 'HU', kind: 'vat', basisPoints: 2700, appliesTo: ['tokens'], collection: 'provider_included' }];
   est = econ.marginEstimates(db);
   const hu = est.rows.find((r) => r.packageId === 'pkg_5' && r.countries.includes('HU'));
   assert.equal(hu.taxCents, 155, '27% VAT inside $7.29 is $1.55');
-  assert.deepEqual([hu.providerFeeCents, hu.methodFeeCents, hu.settlementCents, hu.marginCents], [36, 18, 520, 20], '$7.29 − $1.55 VAT − 36¢ − 18¢ = $5.20 settled; − $5 backing = 20¢');
+  assert.deepEqual([hu.providerFeeCents, hu.methodFeeCents, hu.settlementCents, hu.marginCents], [0, 0, 574, 74], '$7.29 − $1.55 VAT = $5.74 settled (no provider fee: the buyer pays it); − $5 backing = 74¢');
   const ten = est.rows.find((r) => r.packageId === 'pkg_10' && r.countries.includes('HU'));
-  assert.ok(ten.loses && ten.marginCents < 0, '$10 for 10 Tokens loses money once VAT and fees are taken');
+  assert.ok(ten.loses && ten.marginCents < 0, '$10 for 10 Tokens loses money once VAT is taken');
+  // No surcharge and no absorbed fee for NOWPayments (the buyer pays NOWPayments directly); other providers keep theirs.
+  assert.deepEqual(econ.purchaseFee(db, { residence: { code: 'HU' } }, 'nowpayments', 1000), { estimateCents: 0, surchargeCents: 0, absorbedCents: 0 }, 'NOWPayments: TokenBlox never adds or absorbs a payment fee');
   // TokenBlox never adds VAT the provider collects: a provider-collected rule adds nothing at checkout.
   assert.equal(econ.taxFor(db, { residence: { code: 'HU' } }, 'tokens', 729).cents || 0, 0);
   // The owner is told once; prices are never changed.
