@@ -2,8 +2,8 @@
 // Browser checks of whole player flows that unit tests cannot see (October 2026 integration):
 //   A. Wallet → Buy → Continue → choose a cryptocurrency, as the owner in the NOWPayments live test,
 //      on a desktop and a phone:
-//      - the step after Continue is a compact list of the five cryptocurrencies (no unusable Card or
-//        Kinguin placeholders), and the pop-up does not scroll
+//      - the step after Continue keeps Card (Soon, disabled, sends nothing) and Kinguin (Coming soon) as
+//        before, and lists the five cryptocurrencies compactly
 //      - choosing a cryptocurrency opens NOWPayments' page in the same tab, with no TokenBlox page in
 //        between and no Content Security Policy refusal. nowpayments.io is a local HTTPS stand-in
 //        that redirects like the real site: its invoice address with a trailing slash
@@ -127,11 +127,15 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
         await toChoose(o.page, 'tokenblox_10');
         const step = await o.page.evaluate(() => {
           const f = document.querySelector('form[data-checkout]'), body = f.closest('.token-pop-body') || f.parentElement;
-          return { title: f.querySelector('.pay-choose-head h3').textContent, card: Boolean(f.querySelector('#payCardHead, .pay-card')), kinguin: /Kinguin|Coming soon/.test(f.querySelector('[data-pay-choose]').innerText), scroll: body.scrollHeight - body.clientHeight, dialog: Math.round(f.closest('dialog').getBoundingClientRect().height), vh: innerHeight, words: f.querySelector('[data-pay-choose]').innerText.split(/\s+/).length };
+          return { title: f.querySelector('.pay-choose-head h3').textContent, kinguin: /Kinguin · Coming soon/.test(f.querySelector('[data-pay-choose]').innerText), scroll: body.scrollHeight - body.clientHeight, dialog: Math.round(f.closest('dialog').getBoundingClientRect().height), vh: innerHeight, words: f.querySelector('.pay-coins').innerText.split(/\s+/).length };
         });
-        expect(step.title === 'Choose a cryptocurrency' && !step.card && !step.kinguin, device + ': after Continue, only the cryptocurrencies (no unusable Card or Kinguin placeholders): ' + JSON.stringify(step));
-        expect(step.scroll <= 1 && step.dialog <= step.vh, device + ': the cryptocurrency list fits the pop-up without scrolling: ' + JSON.stringify(step));
-        expect(step.words <= 90, device + ': no long explanations in the cryptocurrency step (' + step.words + ' words)');
+        const card = o.page.locator('.pay-card button.pay-option');
+        const cardInfo = await card.evaluate((b) => ({ disabled: b.disabled, aria: b.getAttribute('aria-disabled'), cursor: getComputedStyle(b).cursor, opacity: Number(getComputedStyle(b).opacity), group: b.closest('[role=group]')?.querySelector('b')?.textContent, text: b.innerText, sends: Boolean(b.name || b.value) || b.type !== 'button' }));
+        expect(step.title === 'Choose payment method' && cardInfo.group === 'Card' && /Soon/.test(cardInfo.text) && !/crypto/i.test(cardInfo.text), device + ': Card stays as before, its own group saying Soon: ' + JSON.stringify(cardInfo));
+        expect(cardInfo.disabled && cardInfo.aria === 'true' && cardInfo.cursor === 'not-allowed' && cardInfo.opacity < 0.7 && !cardInfo.sends, device + ': Card looks unavailable and sends nothing: ' + JSON.stringify(cardInfo));
+        expect(step.kinguin, device + ': Kinguin stays as before (Coming soon until the owner saves its page)');
+        expect(step.scroll <= 1 && step.dialog <= step.vh, device + ': the payment step fits the pop-up without scrolling: ' + JSON.stringify(step));
+        expect(step.words <= 70, device + ': no long explanations in the cryptocurrency list (' + step.words + ' words)');
         const coins = await o.page.locator('button[value^="nowpayments:"]').evaluateAll((bs) => bs.map((b) => b.value.slice(12) + ' | ' + b.innerText.replace(/\s+/g, ' ').trim()));
         expect(JSON.stringify(coins) === JSON.stringify(['BTC | ₿ Bitcoin (BTC) Bitcoin network ›', 'USDT | ₮ Tether (USDT) on Ethereum Ethereum network (ERC-20) ›', 'SOL | ◎ Solana (SOL) Solana network ›', 'USDC_SOL | $ USD Coin (USDC) on Solana Solana network (SPL token) ›', 'USDT_SOL | ₮ Tether (USDT) on Solana Solana network (SPL token) ›']), device + ': all five cryptocurrencies, each named with its network: ' + JSON.stringify(coins));
         expect(/fees are added on top/.test(await o.page.locator('.pay-crypto-note').innerText()), device + ': the fee disclosure stays, in one line');
