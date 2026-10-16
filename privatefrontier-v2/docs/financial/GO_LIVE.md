@@ -18,7 +18,14 @@ Details: `NOWPAYMENTS.md` (purchases), `AUTO_PAYOUTS.md` (withdrawals), `FINANCI
 
 ## 2. Railway: the website service (existing)
 
-Already there: `NODE_ENV=production`, `PUBLIC_URL=https://tokenblox.site`, `LEDGER_SECRET`, the `data/` volume.
+Already there: `NODE_ENV=production`, `PUBLIC_URL=https://tokenblox.site`, the `data/` volume, and the ledger key.
+
+**The ledger key must never change.** It is `LEDGER_SECRET` when that is set (16+ characters), otherwise
+`data/ledger.key` on the volume. Every Token entry is sealed with it and the two-step codes and stored
+gift card codes are encrypted with keys derived from it. Never set `LEDGER_SECRET` to a new value: to move
+the key out of the data folder, set it to exactly the contents of `data/ledger.key`. If it is set, never
+delete it. Since this release the site refuses to make a new key for data that was already sealed, and
+reports `LEDGER_SECRET` that differs from `data/ledger.key` as critical in Admin → Security.
 Never set in production: `TOKENBLOX_SANDBOX`, `TESTPAY_WEBHOOK_SECRET`, any `*_TEST_*` / `*_API_BASE` variable.
 
 | Variable | Value |
@@ -53,6 +60,16 @@ New service from this repository, **root directory `privatefrontier-signer`** (`
 | `SIGNER_ETH_ADDRESS`, `SIGNER_BTC_ADDRESS` | printed by `node scripts/wallet-addresses.js` in the service's shell (read only: it asks KMS for the public keys) |
 | `SIGNER_ETH_RPC_URL`, `SIGNER_BTC_API_URL` | its own Ethereum node and Esplora API |
 | `SIGNER_DATA_DIR=/data` | the volume |
+
+The signer refuses to start on mainnet until both addresses are pinned. To read them the first time:
+set the service's start command to `node scripts/wallet-addresses.js && sleep infinity`, deploy, copy the
+two addresses from the deploy log (public addresses only), set `SIGNER_ETH_ADDRESS` / `SIGNER_BTC_ADDRESS`,
+then put the start command back to `node src/server.js`. The log then shows
+`[signer] listening on :::8790 (mainnet, aws-kms)`.
+
+On the website, Railway reference variables avoid copying: `SIGNER_URL=http://${{<signer service>.RAILWAY_PRIVATE_DOMAIN}}:8790`
+and `SIGNER_API_SECRET=${{<signer service>.SIGNER_API_SECRET}}`. The signer's secret is its own; never reuse
+`LEDGER_SECRET` (or any other secret) for it.
 
 The same two addresses go into the website's `AUTO_PAYOUT_ETH_ADDRESS` and `AUTO_PAYOUT_BTC_ADDRESS`.
 Then fund the wallets from TokenBlox's holdings: USDT plus a little ETH for network fees, and Bitcoin. The

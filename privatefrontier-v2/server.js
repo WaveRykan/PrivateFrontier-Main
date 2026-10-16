@@ -3356,7 +3356,8 @@ seedAdmin();
 {
   // Start-up notices about the protection keys.
   const db = loadDb();
-  if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
+  if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET to exactly the contents of that file (never a new value).' });
+  if (security.keyFileMismatch()) noteEvent({ type: 'ledger_key_mismatch', severity: 'critical', detail: 'LEDGER_SECRET differs from data/ledger.key: one of them is not the key the ledger was sealed with. If Admin → Security reports the ledger as changed, set LEDGER_SECRET to the contents of data/ledger.key. Never delete either.' });
   if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && !security.edgeSecret()) noteEvent({ type: 'cf_edge_secret_missing', severity: 'medium', detail: 'TRUST_PROXY=cloudflare is set but CF_EDGE_SECRET is missing or shorter than 24 characters, so Cloudflare visitor addresses are not trusted. Railway\'s X-Real-IP is used instead.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
   // On Railway, everything in the data folder (players, balances, settings, packages, uploads,

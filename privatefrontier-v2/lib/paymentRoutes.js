@@ -179,7 +179,16 @@ async function handle(ctx) {
       // again now: NOWPayments switched off, money paused, or (Tokens) not allowed any more.
       if (!np.allowedFor(db, auth.user, order.kind)) return back('Crypto payments are not available right now. Nothing was charged.');
       const live = np.openInvoice(order);
-      if (live) return redirect(res, live), true;
+      if (live) {
+        // NOWPayments freezes the rate when the payment is made on its page, seconds from now: its
+        // estimate taken here is the price each payment is checked against (np.priceReference).
+        const again = process.env.NODE_ENV !== 'production' && Number(process.env.PF_TEST_NP_REESTIMATE_MS) >= 0 && process.env.PF_TEST_NP_REESTIMATE_MS !== '' ? Number(process.env.PF_TEST_NP_REESTIMATE_MS) : 20000;
+        if (Date.now() - np.lastEstimateAt(order) > again) {
+          const e = await np.checkoutEstimate(order);
+          if (e) await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (o && o.nowpayments?.invoiceId === order.nowpayments.invoiceId) { np.addEstimate(o, e); saveDb(d); } });
+        }
+        return redirect(res, live), true;
+      }
       if (order.nowpayments?.invoiceId) return back('This crypto invoice can no longer be opened from here. A payment you already sent on it is still checked and added once NOWPayments confirms it; to pay again, start a new purchase from the wallet.');
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
       const k = np.coin(order.cryptoCoin);

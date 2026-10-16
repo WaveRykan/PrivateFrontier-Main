@@ -310,6 +310,14 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     ok(usdt({ outcome_amount: '15' }).status === 'unknown', 'forwarded more than was paid: unknown');
     ok(usdt({ outcome_amount: undefined }).status === 'unknown', 'no forwarded amount: unknown');
     ok(np.feeOf({ ...o, nowpayments: {} }, { actually_paid: '14.18485', pay_amount: '14.18485', outcome_amount: '12.99', outcome_currency: 'usdterc20' }).status === 'unknown', 'no recorded price in the coin: unknown (never assumed)');
+    // Which price a payment is checked against: the estimate taken last before NOWPayments made it.
+    const t0 = '2026-10-16T12:00:00.000Z', t1 = '2026-10-16T12:30:00.000Z';
+    const moved = { totalCents: 1000, cryptoCoin: 'BTC', nowpayments: { estimate: { amount: '0.00016', at: t0 }, estimates: [{ amount: '0.00015', at: t1 }] } };
+    const paidAt = (created) => np.feeOf(moved, { actually_paid: '0.0001527', pay_amount: '0.0001527', outcome_amount: '0.00015', outcome_currency: 'btc', created_at: created });
+    eq([paidAt('2026-10-16T12:30:03.000Z').shortfallCents, paidAt('2026-10-16T12:30:03.000Z').priceSource], [0, 'checkout'], 'a payment made seconds after the buyer went to pay is checked against that estimate: the full price arrived');
+    eq([paidAt('2026-10-16T12:10:00.000Z').shortfallCents, paidAt('2026-10-16T12:10:00.000Z').priceSource], [63, 'invoice'], 'one made before it is checked against the earlier estimate (63¢ short of it: held)');
+    eq(np.priceReference(moved, {}).source, 'checkout', 'without a creation time, the newest estimate');
+    eq(np.priceReference({ nowpayments: { estimate: { amount: '0.00016', at: t0 } } }, { created_at: '2026-10-16T11:00:00.000Z' }).source, 'invoice', 'a payment older than every estimate: the first one');
   }
 
   // ---------------- 8. Bitcoin settlement proof ----------------
@@ -543,6 +551,36 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       eq([o4.status, tokensNow(), np.owedOf(o4).map((x) => [x.kind, x.status, np.units(x.amount) === np.units(String(shortRec4.actually_paid))])], ['failed', 2000, [['shortfall', 'open', true]]], coinName + ': refused: no Tokens, the full amount paid is owed back, the order failed');
       const page4 = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o4));
       ok(!/shortfall|forwarded|NOWPayments forwarded|provider fee/i.test(page4), coinName + ': the buyer\'s page never mentions the internal shortfall');
+      // The coin's price moves between opening the order page and paying (BTC and SOL). NOWPayments
+      // freezes its rate when the payment is made: the estimate taken as the buyer goes to its page
+      // is the price checked, so the full price at the frozen rate is credited without a hold.
+      if (['BTC', 'SOL'].includes(id)) {
+        const before = tokensNow();
+        const o5 = await order(db, api, id);
+        api.rate[code] = code === 'btc' ? 15n : 79200n; // the coin rose: fewer units per dollar
+        np.addEstimate(o5, await np.checkoutEstimate(o5, { fetchImpl: api.fetchImpl }));
+        const rec5 = api.pay(o5, {});
+        ok(np.units(String(rec5.outcome_amount)) < np.units(o5.nowpayments.estimate.amount), coinName + ': less ' + code + ' arrives than the estimate when the order page opened (the price rose)');
+        ipn(db, rec5); toWallet(rec5);
+        await sync(14);
+        eq([o5.status, tokensNow() - before, np.holdFor(o5), o5.nowpayments.fee.shortfallCents, o5.nowpayments.fee.priceSource], ['cleared', 1000, null, 0, 'checkout'], coinName + ': checked against the price when the buyer went to pay: credited, no hold, no cost');
+        // A real shortfall at that same price is still held (strict, no tolerance).
+        const o6 = await order(db, api, id);
+        np.addEstimate(o6, await np.checkoutEstimate(o6, { fetchImpl: api.fetchImpl }));
+        const rec6 = api.pay(o6, { shortfall: code === 'btc' ? '0.00000001' : '0.000000001' });
+        ipn(db, rec6); toWallet(rec6);
+        await sync(15);
+        eq([o6.status, np.holdFor(o6)?.why], ['created', 'shortfall'], coinName + ': one unit short of the price at the frozen rate: held');
+        // A payment made long after the last estimate (an old link) is compared with that estimate:
+        // a price move then still holds it for the owner (strict).
+        const o7 = await order(db, api, id);
+        api.rate[code] = code === 'btc' ? 14n : 78400n;
+        const rec7 = api.pay(o7, {});
+        ipn(db, rec7); toWallet(rec7);
+        await sync(16);
+        eq([o7.status, np.holdFor(o7)?.why], ['created', 'shortfall'], coinName + ': no estimate near the payment: the strict rule holds it');
+        delete api.rate[code];
+      }
       eq(journal.verify(db), [], coinName + ': the books balance');
       eq(economy.backingIssues(db), [], coinName + ': every Token is backed');
     } finally {

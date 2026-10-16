@@ -24,7 +24,7 @@ const EVENT_WORDS = {
   oauth_state_failed: 'Sign-in check failed', oauth_bot_account: 'Bot account sign-in', oauth_bad_identity: 'Bad Discord identity', signup_young_discord: 'New Discord account refused',
   signup_network_limit: 'Too many sign-ups from one network', banned_signin: 'Blocked account tried to sign in', banned_network_signin: 'Sign-in from a blocked network',
   staff_signin: 'Staff sign-in', staff_signin_new_device: 'Staff sign-in from a new device', staff_mint_limit: 'Staff Token limit reached', staff_self_credit: 'Staff credit to own connection',
-  large_token_adjustment: 'Large Token adjustment', ledger_key_local: 'Ledger key on the data disk', bot_key_weak: 'Weak bot key', backup_failed: 'Backup failed',
+  large_token_adjustment: 'Large Token adjustment', ledger_key_local: 'Ledger key on the data disk', ledger_key_mismatch: 'Ledger key differs from data/ledger.key', bot_key_weak: 'Weak bot key', backup_failed: 'Backup failed',
   error_burst: 'Many server errors', server_slow: 'Server slow', memory_high: 'High memory use', server_error: 'Server error', db_restored: 'Database restored from backup', tick_job_failed: 'Background job failing',
   ledger_resealed: 'Ledger accepted by the owner', ledger_head_accepted: 'Ledger end accepted by the owner', manual_block: 'Address blocked by the owner',
   cf_edge_secret_missing: 'Cloudflare edge secret missing',
@@ -101,7 +101,7 @@ function securityPage(db, user, message = '') {
     <section class="panel"><div class="panel-head"><div><h3>Protections</h3><span>Everything on this list runs inside TokenBlox. DDoS absorption also needs the edge setup at the bottom.</span></div></div>
       <div class="table-wrap"><table class="sec-table sec-protections"><thead><tr><th>Protection</th><th>Priority</th><th>Status</th><th>What TokenBlox does</th></tr></thead><tbody>${rows}</tbody></table></div></section>
     <div class="sec-grid">
-      <section class="panel" id="integrity"><div class="panel-head"><div><h3>Token integrity</h3><span>Looks for duplicated or created Tokens every 5 minutes. Seal key: ${keySource === 'env' ? 'LEDGER_SECRET (outside the data folder)' : keySource === 'file' ? 'data/ledger.key (set LEDGER_SECRET for stronger protection)' : 'NOT AVAILABLE: transactions are not being sealed'}.</span></div></div><ul class="sec-issues">${issueList}</ul></section>
+      <section class="panel" id="integrity"><div class="panel-head"><div><h3>Token integrity</h3><span>Looks for duplicated or created Tokens every 5 minutes. Seal key: ${keySource === 'env' ? 'LEDGER_SECRET (outside the data folder)' : keySource === 'file' ? 'data/ledger.key (for stronger protection, set LEDGER_SECRET to exactly this file\'s contents, never a new value)' : 'NOT AVAILABLE: transactions are not being sealed'}.</span></div></div><ul class="sec-issues">${issueList}</ul></section>
       <section class="panel" id="blocked"><div class="panel-head"><div><h3>Blocked addresses</h3><span>Addresses that kept hitting limits or sending attacks. Blocks end on their own.</span></div></div>
         <div class="table-wrap"><table class="sec-table"><thead><tr><th>Address</th><th>Why</th><th>Until</th><th></th></tr></thead><tbody>${blockedRows}</tbody></table></div>
         <form class="sec-inline-form" method="post" action="/admin/security/block"><label class="field"><span>Block an address now</span><input name="ip" placeholder="203.0.113.7" required maxlength="45" autocomplete="off"></label><label class="field"><span>Minutes</span><input type="number" name="minutes" value="60" min="5" max="10080" required></label><button class="danger" type="submit">Block</button></form>
@@ -132,7 +132,7 @@ function securityPage(db, user, message = '') {
         <li><b>Rate rules</b>: /auth/discord 10 a minute, /wallet and /shop 15 a minute, everything else 300 a minute with a challenge.</li>
         <li><b>Bots</b>: Bot Fight Mode, and a Managed Challenge on /login.</li>
         <li><b>Staff area</b>: a Cloudflare Access policy on /admin so only staff emails can reach it (a second lock in front of Discord sign-in).</li>
-        <li><b>Secrets</b>: set <code>LEDGER_SECRET</code> (a long random value) and keep <code>BOT_API_KEY</code> 32+ characters, both outside the data folder; put <code>BACKUP_DIR</code> on another disk.</li>
+        <li><b>Secrets</b>: keep <code>LEDGER_SECRET</code> unchanged forever (on a site that already uses <code>data/ledger.key</code>, set it to exactly that file's contents, never a new value) and keep <code>BOT_API_KEY</code> 32+ characters, both outside the data folder; put <code>BACKUP_DIR</code> on another disk.</li>
         <li><b>Under attack</b>: switch on Cloudflare's <i>Under Attack</i> mode and pause features in Admin → Platform.</li>
       </ol></section>
   </main>` });

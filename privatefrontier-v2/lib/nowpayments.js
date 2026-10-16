@@ -302,6 +302,37 @@ async function estimate(order, k, opts = {}) {
     return { amount: unitsText(amount), at: new Date(opts.nowMs || Date.now()).toISOString() };
   } catch { return null; }
 }
+// The price in the coin, without fees, that a payment is checked against (feeOf). NOWPayments
+// freezes the exchange rate when the payment is created on its page (fixed rate, frozen 10
+// minutes) but its API does not report that locked, fee-free amount for invoice payments: only the
+// total asked (fees included) and what it forwarded. So TokenBlox takes NOWPayments' own estimate
+// when the invoice is made and again each time the buyer is sent to NOWPayments' page, seconds
+// before the payment and its rate are created, and checks each payment against the estimate taken
+// last before that payment was created (else the first one after; a few seconds of clock difference
+// allowed). A price move between opening the order page and paying no longer looks like a
+// shortfall. The check itself stays strict (owner decision): no tolerance.
+const MAX_ESTIMATES = 20;
+function priceReference(order, api) {
+  const n = order?.nowpayments || {};
+  const refs = [n.estimate ? { ...n.estimate, source: 'invoice' } : null, ...(Array.isArray(n.estimates) ? n.estimates.map((e) => ({ ...e, source: 'checkout' })) : [])]
+    .filter((e) => e && units(e.amount) !== null && units(e.amount) > 0n)
+    .map((e) => ({ ...e, t: Date.parse(e.at) || 0 })) // an estimate without a time counts as the earliest
+    .sort((a, b) => a.t - b.t);
+  if (!refs.length) return null;
+  const created = Date.parse(api?.created_at);
+  const ref = Number.isFinite(created) ? [...refs].reverse().find((e) => e.t <= created + 5000) || refs[0] : refs[refs.length - 1];
+  return { amount: units(ref.amount), at: ref.at, source: ref.source };
+}
+// NOWPayments' estimate right before the buyer goes to its page (a GET; never blocks the checkout).
+async function checkoutEstimate(order, opts = {}) { const k = coin(order.cryptoCoin); return k ? estimate(order, k, { timeoutMs: 5000, ...opts }) : null; }
+function addEstimate(order, e) {
+  if (!e || !order?.nowpayments) return;
+  const n = order.nowpayments;
+  n.estimates = [...(Array.isArray(n.estimates) ? n.estimates : []), { amount: e.amount, at: e.at }].slice(-MAX_ESTIMATES);
+}
+// When the newest estimate was taken (ms), or 0.
+function lastEstimateAt(order) { const n = order?.nowpayments || {}; return Math.max(0, ...[n.estimate, ...(Array.isArray(n.estimates) ? n.estimates : [])].filter(Boolean).map((e) => Date.parse(e.at) || 0)); }
+
 // The order's payment page while a retry may still go back to it; null when there is none. Once
 // money is on its way for the order (a payment beyond "waiting", or one under review), the page is
 // not offered again: a new purchase gets a new order.
@@ -476,12 +507,12 @@ function decide(order, pid, api) {
 function feeOf(order, api) {
   const total = Number(order.totalCents || order.priceCents), k = coin(order.cryptoCoin);
   const paid = units(api.actually_paid), due = units(api.pay_amount), out = units(api.outcome_amount);
-  const price = units(order.nowpayments?.estimate?.amount);
+  const ref = priceReference(order, api), price = ref ? ref.amount : null;
   if (paid === null || due === null || out === null || due <= 0n || !(total > 0)) return { status: 'unknown', reason: 'NOWPayments did not report the amount paid, asked and forwarded.' };
   if (String(api.outcome_currency || '').toLowerCase() !== k.code) return { status: 'unknown', reason: 'The payment was forwarded in ' + String(api.outcome_currency || 'an unknown coin') + ', not ' + k.code + '.' };
   if (out > paid) return { status: 'unknown', reason: 'NOWPayments reports forwarding more than was paid.' };
-  if (price === null || price <= 0n) return { status: 'unknown', reason: 'The price in ' + k.code + ' (NOWPayments\' estimate when the invoice was made) is not known, so whether the full price arrived cannot be checked.' };
-  const base = { paid: unitsText(paid), asked: unitsText(due), forwarded: unitsText(out), price: unitsText(price), buyerFee: due > price ? unitsText(due - price) : '0', coin: k.id };
+  if (price === null || price <= 0n) return { status: 'unknown', reason: 'The price in ' + k.code + ' (NOWPayments\' estimate when the buyer went to pay) is not known, so whether the full price arrived cannot be checked.' };
+  const base = { paid: unitsText(paid), asked: unitsText(due), forwarded: unitsText(out), price: unitsText(price), priceAt: ref.at, priceSource: ref.source, buyerFee: due > price ? unitsText(due - price) : '0', coin: k.id };
   if (out >= price) return { status: 'ok', feeCents: 0, shortfallCents: 0, ...base };
   // Less than the price arrived: valued at the price's own rate (order total / price in the coin),
   // rounded up so TokenBlox's books never show more than it has.
@@ -1048,4 +1079,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };
+module.exports = { priceReference, checkoutEstimate, addEstimate, lastEstimateAt, COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };

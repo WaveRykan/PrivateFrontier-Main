@@ -39,14 +39,17 @@ const payoutHashFor = (code) => (code === 'btc' ? crypto.randomBytes(32).toStrin
 const text = (u, places) => { const s = u.toString().padStart(places + 1, '0'); return s.slice(0, -places) + '.' + s.slice(-places); };
 const toUnits = (v, places) => { const [i, f = ''] = String(v).split('.'); return BigInt(i + (f + '0'.repeat(places)).slice(0, places)); };
 // What NOWPayments asks for a USD amount in a coin: { base (the price), service, network, due }.
-function quote(cents, code) {
-  const c = COIN[code], base = BigInt(cents) * c.perCent, service = (base * 15n + 999n) / 1000n;
+// `perCent` overrides the coin's rate (a price move: fewer units per cent when the coin rises).
+function quote(cents, code, perCent = null) {
+  const c = COIN[code], base = BigInt(cents) * BigInt(perCent ?? c.perCent), service = (base * 15n + 999n) / 1000n;
   return { base, service, network: c.network, due: base + service + c.network, places: c.places };
 }
 // The invoice answer follows NOWPayments' documented example, which does not repeat is_fixed_rate
 // or is_fee_paid_by_user; `echo` adds them (some answers carry them).
 function npApi({ apiKey, echo = false }) {
-  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 };
+  // rate[code]: the coin's current rate in units per cent (unset: the fixed rates above). A payment
+  // keeps the rate it was created at (fixed rate), as NOWPayments' does.
+  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 }, rate = {};
   let n = 0, m = 0;
   const answer = (method, u, body, headers) => {
     if (headers['x-api-key'] !== apiKey) return [403, { statusCode: 403, code: 'INVALID_API_KEY', message: 'Invalid api key' }];
@@ -62,7 +65,7 @@ function npApi({ apiKey, echo = false }) {
     if (method === 'GET' && u.pathname.endsWith('/estimate')) {
       const code = u.searchParams.get('currency_to'), cents = Math.round(Number(u.searchParams.get('amount')) * 100);
       if (!COIN[code] || u.searchParams.get('currency_from') !== 'usd' || !(cents > 0)) return [400, { message: 'bad estimate request' }];
-      const q = quote(cents, code);
+      const q = quote(cents, code, rate[code]);
       return [200, { currency_from: 'usd', amount_from: Number(u.searchParams.get('amount')), currency_to: code, estimated_amount: Number(text(q.base, q.places)) }];
     }
     return [404, { message: 'Not found' }];
@@ -70,7 +73,7 @@ function npApi({ apiKey, echo = false }) {
   // A payment for the order's invoice as NOWPayments would report it. `paid` is what arrived (by
   // default the full total asked); `shortfall` is coin NOWPayments did not forward of the price.
   const pay = (order, { status = 'finished', paid = null, shortfall = '0', parent = null, coinCode = null, price = null, invoiceId = null } = {}) => {
-    const code = coinCode || order.nowpayments.payCurrency, q = quote(order.totalCents, code);
+    const code = coinCode || order.nowpayments.payCurrency, q = quote(order.totalCents, code, rate[code]);
     const got = paid === null ? q.due : toUnits(paid, q.places);
     const kept = q.service + q.network;
     let out = got >= q.due ? q.base + (got - q.due) : got > kept ? got - kept : 0n;
@@ -82,7 +85,7 @@ function npApi({ apiKey, echo = false }) {
     return rec;
   };
   const fetchImpl = async (url, opts = {}) => { const [status, body] = answer(opts.method || 'GET', new URL(url), opts.body ? JSON.parse(opts.body) : null, opts.headers || {}); return { status, text: async () => JSON.stringify(body) }; };
-  return { invoices, pays, min, answer, pay, fetchImpl };
+  return { invoices, pays, min, rate, answer, pay, fetchImpl };
 }
 // The amounts of quote() as decimal text, for tests: { price, service, network, total }.
 function quoteText(cents, code) { const q = quote(cents, code); return { price: text(q.base, q.places), service: text(q.service, q.places), network: text(q.network, q.places), total: text(q.due, q.places) }; }

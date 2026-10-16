@@ -1088,7 +1088,7 @@ async function partB() {
 
   const serverErrors = [];
   const boot = () => {
-    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN_SECRET, NOWPAYMENTS_PUBLIC: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/v1', NOWPAYMENTS_USDT_ADDRESS: NP_USDT, NOWPAYMENTS_BTC_ADDRESS: NP_BTC, PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: ETH_RPC, PAYOUT_FROM_ADDRESS: PAYOUT_WALLET } });
+    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PF_TEST_NP_REESTIMATE_MS: '0', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN_SECRET, NOWPAYMENTS_PUBLIC: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/v1', NOWPAYMENTS_USDT_ADDRESS: NP_USDT, NOWPAYMENTS_BTC_ADDRESS: NP_BTC, PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: ETH_RPC, PAYOUT_FROM_ADDRESS: PAYOUT_WALLET } });
     child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
     return waitFor(async () => (await request('GET', '/login')).status === 200, 20000, 'server start');
   };
@@ -1133,6 +1133,8 @@ async function partB() {
     ok(/plus every fee/.test(page.body) && /NOWPayments(&#0?39;|') estimate, before fees/.test(page.body) && /Continue to NOWPayments to pay/.test(page.body), 'the order page shows the price, its value in the coin, that the fees come on top, and Continue');
     const pay = await get(who, '/wallet/orders/' + id + '/pay');
     eq([pay.status, /^https:\/\/nowpayments\.io\/payment\/\?iid=\d+$/.test(pay.location)], [303, true], 'Continue opens the NOWPayments invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
+    const n = orderIn(live(), id).nowpayments;
+    ok(Array.isArray(n.estimates) && n.estimates.length >= 1 && Date.parse(n.estimates[n.estimates.length - 1].at) >= Date.parse(n.estimate.at), 'as the buyer goes to NOWPayments, its estimate is taken again (the price a payment is checked against)');
     return id;
   }
   async function npPays(id, opts = {}) {
