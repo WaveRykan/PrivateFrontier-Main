@@ -39,8 +39,11 @@
 //  15. Partly paid, then finished (review finding): the amount first owed back is closed when the
 //      payment completes and is credited, follows what arrived meanwhile, is never owed twice, and
 //      a payment whose money was already returned is never credited.
-//  16. Fee paid by the buyer on the payment itself (review finding): NOWPayments' answer saying
-//      otherwise, or an amount asked that is not above the price, alerts the owner.
+//  16. Strict hold when the fees or figures cannot be verified (fees not on top, NOWPayments
+//      saying the buyer did not pay them, a missing forwarded amount, no recorded price): nothing
+//      is credited, the hold keeps the answer and figures; the owner's credit is checked again with
+//      NOWPayments and refused when the payment changed, was refunded or is unknown, waits when
+//      NOWPayments does not answer, and credits only an unchanged, finished payment.
 //
 //   node scripts/nowpayments-smoke.js
 const crypto = require('crypto');
@@ -516,9 +519,11 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       eq(o3.status, 'created', coinName + ': a held order does not expire after a day');
       ok(/Only the owner/.test(np.decideHeld(db, U(db, ALPHA), o3.id, 'credit', 'I want my Tokens now').error || ''), coinName + ': only the owner decides');
       ok(/10 characters/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'ok').error || ''), coinName + ': with a reason');
-      ok(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'NOWPayments confirmed the network fee rose').ok, coinName + ': the owner credits it');
-      ok(/No payment of this order/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'refuse', 'changed my mind about it').error || ''), coinName + ': once');
+      ok(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'NOWPayments confirmed the network fee rose').requested, coinName + ': the owner requests the credit');
+      eq([o3.status, tokensNow()], ['created', 1000], coinName + ': nothing is credited from the saved answer');
+      ok(/already requested/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'credit', 'NOWPayments confirmed the network fee rose').error || ''), coinName + ': requested once');
       await sync(12);
+      ok(/No payment of this order/.test(np.decideHeld(db, U(db, OWNER), o3.id, 'refuse', 'changed my mind about it').error || ''), coinName + ': decided once');
       eq([o3.status, tokensNow(), o3.nowpayments.fee.shortfallCents], ['cleared', 2000, 10], coinName + ': then exactly 10 Tokens, and the 10¢ is TokenBlox\'s cost');
       eq([journal.balance(db, 'provider:nowpayments:settled'), journal.balance(db, 'expense:provider_fees')], [1990, 10], coinName + ': settled money is what really arrived ($9.90); the 10¢ is a visible provider fee, never hidden');
       ok(db.auditLog.some((x) => x.action === 'finance_nowpayments_held_credited' && x.targetId === o3.id), coinName + ': audited');
@@ -750,27 +755,85 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     eq(journal.verify(db), [], 'the books balance');
   }
 
-  // ---------------- 16. fee paid by the buyer, on the payment ----------------
+  // ---------------- 16. strict hold when the fees or figures cannot be verified ----------------
   {
     const db = world();
     const later = ((t) => () => (t += 3 * 60000))(Date.now());
-    const run = () => np.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs: later() });
-    const flags = () => (db.finance.riskFlags || []).filter((f) => f.type === 'nowpayments_fee_not_on_top');
+    const run = (fetchImpl = api.fetchImpl) => np.sync(() => db, () => {}, { fetchImpl, nowMs: later() });
+    const tokens = () => { const b = finance.poolBalances(db, ALPHA.id); return b.funded + b.funded_pending; };
+    const held = (o) => o.nowpayments.shortfallHold;
     const o = await order(db, api, 'USDT');
     ipn(db, api.pay(o, {}));
     await run();
-    eq([o.status, o.nowpayments.feeOnTop, flags().length], ['captured', true, 0], 'fees on top of the price: nothing to report');
+    eq([o.status, o.nowpayments.feeOnTop, held(o)], ['captured', true, undefined], 'fees on top and the full price: credited, nothing held');
     const q = help.quoteText(1299, 'usdterc20');
+    // The amount asked is only the price: the fees were not added on top.
     const o2 = await order(db, api, 'USDT');
     const rec2 = api.pay(o2, {});
     Object.assign(rec2, { pay_amount: Number(q.price), actually_paid: Number(q.price), outcome_amount: Number(q.price) });
     ipn(db, rec2); await run();
-    ok(o2.nowpayments.feeOnTop === false && flags().some((f) => f.detail.includes(o2.id) && /not more than the price/.test(f.detail)), 'an amount asked that is only the price (no fees on top): the owner is alerted');
+    eq([o2.status, held(o2)?.why, held(o2)?.status], ['created', 'fees', 'open'], 'fees not added on top: held, no Tokens');
+    // NOWPayments says the buyer did not pay the fees.
     const o3 = await order(db, api, 'USDT');
     const rec3 = api.pay(o3, {});
     rec3.is_fee_paid_by_user = false;
     ipn(db, rec3); await run();
-    ok(o3.nowpayments.feeOnTop === false && flags().some((f) => f.detail.includes(o3.id) && /without fees paid by the buyer/.test(f.detail)), 'NOWPayments saying the payment ran without fees paid by the buyer: the owner is alerted');
+    eq([o3.status, held(o3)?.why], ['created', 'fees'], 'NOWPayments reports the fees were not paid by the buyer: held');
+    // The forwarded amount is missing: the figures cannot be verified.
+    const o4 = await order(db, api, 'USDT');
+    const rec4 = api.pay(o4, {});
+    delete rec4.outcome_amount;
+    ipn(db, rec4); await run();
+    eq([o4.status, held(o4)?.why], ['created', 'unverified'], 'no forwarded amount: held as unverifiable');
+    // No price in the coin was recorded (NOWPayments' estimate failed): cannot be verified either.
+    const fa = require('../lib/financeAdmin'), realActive = fa.tokenSalesActive;
+    fa.tokenSalesActive = () => true;
+    let o5;
+    try {
+      o5 = payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'test' }).order;
+      const inv = await np.createInvoice(o5, U(db, ALPHA), { fetchImpl: async (url, o2b) => (String(url).includes('/estimate') ? { status: 500, text: async () => '{}' } : api.fetchImpl(url, o2b)) });
+      o5.nowpayments = inv.record;
+    } finally { fa.tokenSalesActive = realActive; }
+    ipn(db, api.pay(o5, {})); await run();
+    eq([o5.status, held(o5)?.why], ['created', 'unverified'], 'no recorded price in the coin: held as unverifiable');
+    eq(tokens(), 1000, 'only the verified payment added Tokens');
+    ok([o2, o3, o4, o5].every((x) => held(x).api.payment_id && held(x).fee), 'each hold keeps NOWPayments\' answer and the figures (refund and reconciliation records)');
+    ok((db.finance.riskFlags || []).filter((f) => f.type === 'nowpayments_payment_held').length >= 4, 'the owner is told about each');
+    const page = String(require('../lib/paymenthtml').orderPage(db, U(db, ALPHA), o4));
+    ok(/Your payment is being reviewed/.test(page) && !/unverif|figures|outcome/i.test(page), 'the buyer only sees that it is being reviewed');
+
+    // The owner's credit is checked again with NOWPayments before anything is added.
+    const request = (x) => np.decideHeld(db, U(db, OWNER), x.id, 'credit', 'Checked it with NOWPayments support');
+    // Changed since it was held.
+    ok(request(o2).requested, 'credit requested');
+    rec2.actually_paid = Number(q.price) - 1;
+    await run();
+    ok(o2.status === 'created' && held(o2).approval.status === 'refused' && /changed since it was held \(actually_paid\)/.test(held(o2).approval.result), 'NOWPayments now reports another amount: not credited (' + held(o2).approval.result + ')');
+    ok((db.finance.riskFlags || []).some((f) => f.type === 'nowpayments_held_recheck_refused' && f.detail.includes(o2.id)), 'the owner is told');
+    // Refunded since.
+    ok(request(o3).requested, 'credit requested again elsewhere');
+    rec3.payment_status = 'refunded';
+    await run();
+    ok(o3.status === 'created' && held(o3).approval.status === 'refused' && /refunded/.test(held(o3).approval.result), 'refunded since: not credited');
+    // NOWPayments no longer knows the payment.
+    ok(request(o4).requested, 'credit requested');
+    api.pays.delete(String(rec4.payment_id));
+    await run();
+    ok(o4.status === 'created' && /no longer knows this payment/.test(held(o4).approval.result || ''), 'unknown to NOWPayments: not credited');
+    // NOWPayments does not answer: the request waits; nothing is credited.
+    ok(request(o5).requested, 'credit requested');
+    await run(async (url, o2b) => { if (String(url).includes('/payment/')) throw new Error('network down'); return api.fetchImpl(url, o2b); });
+    eq([o5.status, held(o5).approval.status], ['created', 'requested'], 'no answer from NOWPayments: still requested, nothing credited');
+    // Once NOWPayments answers with the same payment, it is credited (its unverified figures then
+    // still need the owner's shortfall entry before it settles).
+    await run();
+    eq([o5.status, held(o5).status, held(o5).approval.status], ['captured', 'credited', 'done'], 'unchanged and still finished: credited after the recheck');
+    eq(np.settleStop(o5), 'fee', 'it settles only once the owner records what arrived');
+    ok(db.auditLog.some((x) => x.action === 'finance_nowpayments_held_credited' && x.targetId === o5.id && x.after?.recheckedWithNowPayments), 'audited as rechecked');
+    eq(tokens(), 2000, 'exactly one more order of Tokens');
+    // A refused recheck can be requested again, or refused.
+    ok(np.decideHeld(db, U(db, OWNER), o2.id, 'refuse', 'Returning it, the amount changed').ok && np.owedOf(o2).some((x) => x.kind === 'shortfall' && x.status === 'open'), 'the owner refuses after a failed recheck: owed back');
+    eq(journal.verify(db), [], 'the books balance');
   }
 
   eq(finance.poolIssues(world()), [], 'pools fine');

@@ -46,6 +46,7 @@ function baseDb(users, teams = []) {
   db.teams = teams;
   store.normalizeDb(db);
   fundBusiness(db, 100000);
+  db.settings.finance = { ...(db.settings.finance || {}), bonusTokens: { enabled: true } }; // Bonus Tokens switched on (owner switch; off by default)
   return db;
 }
 const ownerOf = (db) => db.users.find((u) => u.id === OWNER.id);

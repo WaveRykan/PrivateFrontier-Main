@@ -15,7 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsollaHistory', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsollaHistory', 'bonusSwitch', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
 const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
@@ -303,6 +303,20 @@ async function runChild(name) {
     // Xsolla was removed (October 2026). Orders, payment events, ledger and journal entries it made
     // before stay valid: they commit to PostgreSQL, read back unchanged and pass every check. No new
     // Xsolla order can be made, and a later Xsolla event never moves anything.
+    // The owner's Bonus Tokens switch is a finance setting: committed to PostgreSQL with it.
+    bonusSwitch() {
+      const db = baseDb(), promo = require('../lib/promo');
+      assert.equal(fsx.init(db), 'in sync');
+      const stored = () => rawOk(fsx, "SELECT data->'bonusTokens'->>'enabled' AS on FROM fin_records WHERE kind = 'settings' AND id = 'finance'")[0]?.on ?? null;
+      const owner = db.users.find((u) => u.id === 'usr_09');
+      assert.equal(promo.featureOn(db), false, 'off by default');
+      assert.ok(promo.setFeature(db, owner, true, 'Spring promotion').ok); fsx.commit(db);
+      assert.equal(stored(), 'true', 'ON is stored in PostgreSQL');
+      assert.ok(promo.setFeature(db, owner, false, 'Promotion over').ok); fsx.commit(db);
+      assert.equal(stored(), 'false', 'OFF is stored in PostgreSQL');
+      assert.ok(promo.setFeature(db, db.users[0], true, 'not the owner').error, 'only the owner');
+      assert.deepEqual(fsx.integrityIssues(db), []);
+    },
     xsollaHistory() {
       const db = baseDb();
       assert.equal(fsx.init(db), 'in sync');

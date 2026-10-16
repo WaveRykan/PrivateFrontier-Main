@@ -180,7 +180,7 @@ function seedWorld(db) {
     ok((await request('GET', '/wallet/orders/ord_00000000000000a1')).status !== 200, 'a guest cannot open an order');
     // Admin finance, analytics, security and player finance: refused for everyone but the owner.
     const ADMIN = ['/admin/finance', '/admin/finance/players', '/admin/finance/players/' + ALPHA.id, '/admin/analytics', '/admin/analytics/export.csv?type=ledger', '/admin/security'];
-    const adminMarkers = (body) => [MARK.risk, MARK.hold, MARK.review, MARK.provider, 'Held: less than the price arrived', 'Payment providers', 'Security events'].filter((m) => body.includes(m));
+    const adminMarkers = (body) => [MARK.risk, MARK.hold, MARK.review, MARK.provider, 'Held for your decision', 'Payment providers', 'Security events'].filter((m) => body.includes(m));
     for (const who of [null, 'alpha', 'staff', 'mod']) {
       for (const p of ADMIN) {
         const r = await request('GET', p, { who });
@@ -191,7 +191,7 @@ function seedWorld(db) {
     }
     // The owner sees the internal detail where it belongs.
     const fin = await request('GET', '/admin/finance', { who: 'owner' });
-    ok(fin.status === 200 && /Held: less than the price arrived/.test(fin.body) && fin.body.includes('ord_00000000000000a1'), 'the owner sees the held payment in Admin → Finance');
+    ok(fin.status === 200 && /Held for your decision/.test(fin.body) && fin.body.includes('ord_00000000000000a1'), 'the owner sees the held payment in Admin → Finance');
     ok(!fin.body.includes(SECRETS.NOWPAYMENTS_API_KEY) && !fin.body.includes(SECRETS.NOWPAYMENTS_IPN_SECRET) && !fin.body.includes('HELIUS-SECRET-MARKER'), 'even the owner never sees the secrets themselves');
     const sec = await request('GET', '/admin/security', { who: 'owner' });
     ok(sec.status === 200, 'the owner opens Admin → Security');

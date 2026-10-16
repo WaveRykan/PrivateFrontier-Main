@@ -1362,7 +1362,7 @@ function fundPrize(db, tournament, actor) {
   if (tournament.prizeType === 'bonus') {
     if (want > 0 && !require('./roles').isOwner(actor)) return { error: 'Only the owner can create Bonus Token prize pools.' };
     const extra = want - Number(tournament.promoCommittedCents || 0);
-    if (extra > 0) { const cap = require('./promo').capProblem(db, extra); if (cap) return { error: cap }; }
+    if (extra > 0) { const cap = require('./promo').promiseProblem(db, extra); if (cap) return { error: cap }; }
     if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed to Bonus Tokens' });
     tournament.promoCommittedCents = want; tournament.prizeFundedCents = 0; tournament.prizeFundedFrom = 'promotional';
     return { ok: true };

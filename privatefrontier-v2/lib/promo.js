@@ -15,6 +15,49 @@ const CATEGORY_KEYS = CATEGORIES.map(([k]) => k);
 const NAME = 'Bonus Tokens';
 const LIMITS = 'promotional: they cannot be withdrawn, cashed out or transferred';
 
+// ---------------- the owner's master switch ----------------
+// Bonus Tokens as a customer feature (owner decision, October 2026), Admin → Finance → Players.
+// Stored in settings.finance (committed to PostgreSQL with the other finance settings), default
+// OFF. OFF hides Bonus Tokens from customer pages, refuses Bonus spending and refuses new Bonus
+// prize promises; it never changes balances, the ledger, history or the restrictions, never
+// converts Bonus Tokens into Tokens or Real Money, and prizes already promised (open giveaways,
+// unfinished tournaments, unpaid prizes) are still paid and told truthfully. The owner keeps every
+// management tool either way. Every change is audited.
+function featureState(db) {
+  const b = (db.settings && db.settings.finance && db.settings.finance.bonusTokens) || {};
+  return { enabled: b.enabled === true, changedAt: b.changedAt || null, changedBy: b.changedBy || null, reason: b.reason || null };
+}
+function featureOn(db) { return featureState(db).enabled; }
+function setFeature(db, owner, enabled, reason) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can switch Bonus Tokens on or off.' };
+  const why = cleanReason(reason);
+  if (why.length < 5) return { error: 'Write a reason (5 characters or more).' };
+  const before = featureState(db), on = enabled === true;
+  if (before.enabled === on) return { error: 'Bonus Tokens are already ' + (on ? 'on' : 'off') + '.' };
+  db.settings.finance = db.settings.finance || {};
+  db.settings.finance.bonusTokens = { enabled: on, changedAt: now(), changedBy: owner.id, reason: why };
+  log(db).push({ id: id('ppl'), at: db.settings.finance.bonusTokens.changedAt, byUserId: owner.id, scope: 'feature', before: { enabled: before.enabled }, after: { enabled: on }, reason: why });
+  audit(db, { actorUserId: owner.id, action: 'bonus_tokens_' + (on ? 'switched_on' : 'switched_off'), targetType: 'platform', targetId: 'bonus_tokens', before: { enabled: before.enabled }, after: { enabled: on, holders: holders(db).length, heldCents: total(db), promisedCents: committedOpen(db) }, reason: why });
+  return { ok: true, state: featureState(db) };
+}
+// Players holding Bonus Tokens now, largest first (for the owner).
+function holders(db) { return [...balances(db).entries()].filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]).map(([userId, cents]) => ({ userId, cents })); }
+// Bonus prizes already promised and not paid yet: they are kept even while the switch is off.
+function openObligations(db) {
+  const out = [];
+  for (const g of db.giveaways || []) if (g.status === 'open' && g.prizeType === 'bonus' && !g.deletedAt) out.push({ kind: 'giveaway', id: g.id, title: g.title, cents: Number(g.promoCommittedCents || 0) });
+  for (const t of db.tournaments || []) {
+    if (t.prizeType === 'bonus' && !t.prizeAwardedAt && !['completed', 'cancelled'].includes(t.status)) out.push({ kind: 'tournament', id: t.id, title: t.title, cents: Number(t.promoCommittedCents || 0) });
+    for (const x of t.unpaidPrizes || []) if (x.bonus && !x.paidAt) out.push({ kind: 'unpaid tournament prize', id: t.id, title: t.title, cents: Number(x.amountCents || 0), userId: x.userId });
+  }
+  return out;
+}
+// A new Bonus prize promise ('' = allowed): only while the switch is on, within the monthly cap.
+function promiseProblem(db, cents) {
+  if (!featureOn(db)) return 'Bonus Tokens are switched off (Admin → Finance → Players). Turn them on before promising Bonus Token prizes.';
+  return capProblem(db, cents);
+}
+
 // ---------------- settings and switches ----------------
 function settings(db) {
   const s = (db.settings && db.settings.finance && db.settings.finance.promotional) || {};
@@ -68,6 +111,7 @@ function categoryOf(sku, saleCategory = null) {
 // The global switch overrides the player's own setting when it is off.
 function spendBlock(db, user, category) {
   const s = settings(db);
+  if (!featureOn(db)) return NAME + ' can\'t be used right now.';
   if (!category) return NAME + ' can\'t be used for this purchase.';
   if (!s.spendingEnabled) return NAME + ' can\'t be spent right now.';
   if (playerMode(user) === 'disabled') return NAME + ' spending is switched off on your account.';
@@ -157,4 +201,4 @@ function walletView(db, user) {
   return { balanceCents: bal, spendableCents: allowed.length ? bal : 0, restrictedCents: allowed.length ? 0 : bal, allowed, globalOn: s.spendingEnabled, playerMode: playerMode(user), line: !bal ? '' : allowed.length ? 'Can buy: ' + allowed.map((k) => CATEGORIES.find(([x]) => x === k)[1]).join(', ') + '.' : spendBlock(db, user, 'cosmetics') };
 }
 
-module.exports = { NAME, LIMITS, CATEGORIES, CATEGORY_KEYS, MODES, settings, saveSettings, playerMode, setPlayerMode, categoryOf, spendBlock, ledger, balance, total, credit, debit, capProblem, committedOpen, issuedLast30, history, integrityIssues, walletView, log };
+module.exports = { featureState, featureOn, setFeature, holders, openObligations, promiseProblem, NAME, LIMITS, CATEGORIES, CATEGORY_KEYS, MODES, settings, saveSettings, playerMode, setPlayerMode, categoryOf, spendBlock, ledger, balance, total, credit, debit, capProblem, committedOpen, issuedLast30, history, integrityIssues, walletView, log };

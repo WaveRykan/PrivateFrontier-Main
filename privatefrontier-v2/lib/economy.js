@@ -255,7 +255,7 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     const pools = poolOrder || finance.SPEND_ORDER;
     if (finance.spendable(db, user.id, pools) < price) {
       // Never say "no balance" when the player has Bonus Tokens that cannot pay for this.
-      const bonus = promo.balance(db, user.id);
+      const bonus = promo.featureOn(db) ? promo.balance(db, user.id) : 0;
       const why = bonus > 0 ? (promo.spendBlock(db, user, promo.categoryOf(order.sku, order.category)) ? ' Your ' + money(bonus) + ' Bonus Tokens can\'t be used for this purchase.' : ' You can pay with your Bonus Tokens instead (choose Pay with Bonus Tokens).') : '';
       return { error: 'Insufficient spendable Tokens for this purchase. You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' + why };
     }

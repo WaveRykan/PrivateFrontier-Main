@@ -32,6 +32,7 @@ function world() {
   db.users = [user(1), user(2), user(3), user(9, { username: 'Boss', isAdmin: true, staffRole: 'owner' }), user(8, { username: 'Moddy', isAdmin: true, staffRole: 'mod' })];
   store.normalizeDb(db);
   fundBusiness(db, 5000);
+  db.settings.finance = { ...(db.settings.finance || {}), bonusTokens: { enabled: true } }; // Bonus Tokens switched on (owner switch; off by default)
   return db;
 }
 const U = (db, n) => db.users.find((u) => u.id === 'usr_' + String(n).padStart(4, '0') + 'aa');

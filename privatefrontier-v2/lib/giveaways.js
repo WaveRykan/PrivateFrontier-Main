@@ -92,7 +92,7 @@ function create(db, staff, { title, description = '', prizeType = 'tokens', priz
     if (held.error) return { error: 'The prize must be funded first. ' + held.error };
     g.prizeCurrency = 'USD'; g.fundedFrom = 'business'; g.fundedCents = g.prizeCents * winnerCount;
   } else if (type === 'bonus') {
-    const cap = require('./promo').capProblem(db, g.prizeCents * winnerCount);
+    const cap = require('./promo').promiseProblem(db, g.prizeCents * winnerCount);
     if (cap) return { error: cap };
     g.promoCommittedCents = g.prizeCents * winnerCount;
   } else if (type === 'giftcard') {

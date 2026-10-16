@@ -150,7 +150,7 @@ async function handle(ctx) {
               : act === 'hold-credit' || act === 'hold-refuse' ? np.decideHeld(db, auth.user, oid, act === 'hold-credit' ? 'credit' : 'refuse', body.reason)
               : np.allowAgain(db, auth.user, oid, body.reason);
     if (!r.error) saveDb(db);
-    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.', 'hold-credit': 'Credited: the order\'s Tokens were added; the difference is booked as a provider fee when it settles.', 'hold-refuse': 'Refused: no Tokens were added, and what arrived is recorded as owed back to the payer.' }[act];
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.', 'hold-credit': 'Credit requested: NOWPayments is asked again within two minutes; the Tokens are added only if the payment is still finished and unchanged.', 'hold-refuse': 'Refused: no Tokens were added, and what arrived is recorded as owed back to the payer.' }[act];
     return back(r.error || done, act === 'returned' ? '#nowpayments-owed' : act === 'payment' ? '#nowpayments-open' : act.startsWith('hold-') ? '#nowpayments-held' : '#nowpayments');
   }
   // Plisio history (Plisio was removed, October 2026; lib/plisioHistory.js, no Plisio calls).
@@ -198,6 +198,12 @@ async function handle(ctx) {
 
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
+  // The owner's ON/OFF switch for Bonus Tokens as a customer feature (audited in lib/promo.js).
+  if (pathname === '/admin/finance/bonus-tokens') {
+    const r = require('./promo').setFeature(db, auth.user, body.enabled === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return (redirect(res, '/admin/finance/players?msg=' + encodeURIComponent(r.error || 'Bonus Tokens are now ' + (r.state.enabled ? 'ON' : 'OFF') + ' for customers.') + '#bonus-feature'), true);
+  }
   if (pathname === '/admin/finance/promo') {
     const r = require('./promo').saveSettings(db, auth.user, body);
     if (!r.error) saveDb(db);
