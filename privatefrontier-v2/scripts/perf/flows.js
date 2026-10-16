@@ -1,15 +1,15 @@
 'use strict';
 // Browser checks of whole player flows that unit tests cannot see (October 2026 integration):
-//   A. Wallet → Buy → Choose payment method, as the owner in the Plisio live test:
-//      - Card and Crypto (Plisio) are separate groups; Card shows "Soon" and is visibly unavailable while
+//   A. Wallet → Buy → Choose payment method, as the owner in the NOWPayments live test:
+//      - Card and Crypto (NOWPayments) are separate groups; Card shows "Soon" and is visibly unavailable while
 //        Token sales are closed, and stays disabled (the double-submit guard never re-enables it)
-//      - Bitcoin and USDT really open Plisio's payment page (the browser's Content Security Policy
-//        lets the form continue to plisio.net)
+//      - Bitcoin and USDT really open NOWPayments' payment page (the browser's Content Security Policy
+//        lets the form continue to nowpayments.io)
 //      - when the browser refuses a payment page, the pop-up says so at once, the option gets its
 //        label back and can be pressed again, and the next choice is a new order (not a replay)
 //   B. A player sees no Crypto option and cannot continue while sales are closed.
 //   C. Match room: Join Server is visible without scrolling on a desktop and a phone.
-// Plisio's API is a local stand-in, and the browser cannot reach plisio.net at all (its name does
+// NOWPayments' API is a local stand-in, and the browser cannot reach nowpayments.io at all (its name does
 // not resolve, no proxy): the check is that the browser sets off for the invoice address without
 // refusing it. Nothing leaves the machine and no payment is made. Needs playwright-core and a Chromium (browser.js:
 // skipped locally without them, a failure in CI or with PF_REQUIRE_BROWSER=1).
@@ -29,13 +29,13 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
   let checks = 0;
   const problems = [];
   const expect = (ok, text) => { checks++; if (!ok) problems.push(text); };
-  // plisio.net never resolves and no proxy is used, so a checkout cannot reach the real site
+  // nowpayments.io never resolves and no proxy is used, so a checkout cannot reach the real site
   // (route() does not see the redirects a form submit follows).
-  const browser = await chromium.launch({ executablePath: exe, args: ['--no-proxy-server', '--host-resolver-rules=MAP plisio.net ~NOTFOUND, MAP *.plisio.net ~NOTFOUND'] });
+  const browser = await chromium.launch({ executablePath: exe, args: ['--no-proxy-server', '--host-resolver-rules=MAP nowpayments.io ~NOTFOUND, MAP *.nowpayments.io ~NOTFOUND'] });
 
   // ---------------- A + B. Checkout ----------------
   {
-    const SECRET = 'flows-plisio-secret-0123456789';
+    const API_KEY = 'flows-np-key-0123456789abcdef', IPN = 'flows-np-ipn-0123456789abcdef';
     const EDGE = 'flows-edge-secret-0123456789abcdef';
     const box = sandbox('pf-flows-pay-');
     process.on('exit', box.cleanup);
@@ -50,34 +50,28 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     seed.settings.countries = { byCountry: { IL: { token_purchase: true } } };
     const sessions = { owner: auth.createSession(seed, OWNER.id, { ip: '127.0.0.1', userAgent: 'flows' }), player: auth.createSession(seed, PLAYER.id, { ip: '127.0.0.1', userAgent: 'flows' }) };
     fs.writeFileSync(box.dbFile, JSON.stringify(seed));
-    // Plisio's API stand-in: invoices only.
-    let n = 0;
-    const api = http.createServer((req, res) => {
-      const u = new URL(req.url, 'http://x');
-      const json = (s, b) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
-      if (u.searchParams.get('api_key') !== SECRET) return json(401, { status: 'error', data: {} });
-      if (u.pathname.endsWith('/invoices/new')) { const id = 'f1f2f3f4f5f6' + String(++n).padStart(12, '0'); return json(200, { status: 'success', data: { txn_id: id, invoice_url: 'https://plisio.net/invoice/' + id, invoice_total_sum: u.searchParams.get('currency') === 'BTC' ? '0.00016080' : '10.050000' } }); }
-      return json(404, { status: 'error', data: {} });
-    });
+    // NOWPayments' API stand-in (scripts/helpers/nowpayments-api.js): invoices and minimums.
+    const stand = require('../helpers/nowpayments-api').npApi({ apiKey: API_KEY });
+    const api = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const [status, body] = stand.answer(req.method, new URL(req.url, 'http://x'), b ? JSON.parse(b) : null, req.headers); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }); });
     await new Promise((r) => api.listen(0, '127.0.0.1', r));
     const port = randomPort();
     const base = 'http://127.0.0.1:' + port;
     // No card provider is connected: the Card option is drawn as "Soon" and cannot be chosen.
-    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, PLISIO_SECRET_KEY: SECRET, PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + api.address().port + '/api/v1' });
+    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + api.address().port + '/v1' });
     const orders = () => (JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).finance?.orders || []).map((o) => ({ id: o.id, coin: o.cryptoCoin, provider: o.provider }));
     const open = async (who) => {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, extraHTTPHeaders: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50' } });
       await ctx.addCookies([{ name: 'pf_session', value: sessions[who], url: base }]);
       const page = await ctx.newPage();
       // Every address the browser set off for, redirects included.
-      const plisioHits = [];
-      page.on('request', (r) => { if (/^https:\/\/([a-z0-9-]+\.)*plisio\.net\//.test(r.url())) plisioHits.push(r.url()); });
+      const npHits = [];
+      page.on('request', (r) => { if (/^https:\/\/([a-z0-9-]+\.)*nowpayments\.io\//.test(r.url())) npHits.push(r.url()); });
       const violations = [];
       await page.exposeFunction('__pfViolation', (v) => violations.push(v));
       await page.addInitScript(() => document.addEventListener('securitypolicyviolation', (e) => window.__pfViolation && window.__pfViolation(e.violatedDirective + ' ' + e.blockedURI)));
       const errors = [];
       page.on('pageerror', (e) => errors.push(String(e.message)));
-      return { ctx, page, plisioHits, violations, errors };
+      return { ctx, page, npHits, violations, errors };
     };
     const toChoose = async (page) => {
       await page.goto(base + '/wallet?buy=1');
@@ -95,15 +89,15 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(cardInfo.group === 'Card' && !/crypto/i.test(cardInfo.text) && /Soon/.test(cardInfo.text), 'Card is its own group, says Soon and never says crypto: ' + JSON.stringify(cardInfo));
       expect(await o.page.locator('.pay-card button.pay-option').evaluate((b) => !b.name && !b.value && b.type === 'button'), 'the Soon option sends nothing');
       const cryptoGroup = await o.page.locator('#payCryptoHead').innerText();
-      expect(/Crypto/.test(cryptoGroup) && /Plisio/.test(cryptoGroup), 'Crypto (Plisio) has its own group: ' + cryptoGroup);
+      expect(/Crypto/.test(cryptoGroup) && /NOWPayments/.test(cryptoGroup), 'Crypto (NOWPayments) has its own group: ' + cryptoGroup);
 
       // A browser refusal: the server takes the order (and remembers the form's one-time key), but
       // the address the browser is sent to is one the page may not continue to.
       await o.page.route('**/wallet/buy', async (route) => { const r = await route.fetch({ maxRedirects: 0 }); await route.fulfill({ status: r.status(), headers: { location: 'https://refused.example/pay' } }); });
-      await o.page.locator('button[value="plisio:BTC"]').click();
+      await o.page.locator('button[value="nowpayments:BTC"]').click();
       const err = o.page.locator('form[data-checkout] .token-pop-error');
       await err.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-      const afterBlock = await o.page.evaluate(() => { const b = document.querySelector('button[value="plisio:BTC"]'); const f = b.form; return { error: f.querySelector('.token-pop-error').hidden ? '' : f.querySelector('.token-pop-error').textContent, label: b.querySelector('.pay-option-text b').textContent, disabled: b.disabled, loading: b.classList.contains('is-loading') || b.classList.contains('is-busy'), pointer: getComputedStyle(b).pointerEvents, idem: Boolean(f.querySelector('input[name="_idem"]')), paying: f.classList.contains('is-paying') }; });
+      const afterBlock = await o.page.evaluate(() => { const b = document.querySelector('button[value="nowpayments:BTC"]'); const f = b.form; return { error: f.querySelector('.token-pop-error').hidden ? '' : f.querySelector('.token-pop-error').textContent, label: b.querySelector('.pay-option-text b').textContent, disabled: b.disabled, loading: b.classList.contains('is-loading') || b.classList.contains('is-busy'), pointer: getComputedStyle(b).pointerEvents, idem: Boolean(f.querySelector('input[name="_idem"]')), paying: f.classList.contains('is-paying') }; });
       // The pop-up cannot see the provider's side: it never claims anything was or was not paid,
       // and points to the player's orders before a retry.
       expect(/did not open the secure payment page/.test(afterBlock.error) && /Check your orders/.test(afterBlock.error) && !/charged|connection/i.test(afterBlock.error), 'a refused payment page is reported as such, at once, without a payment claim: ' + JSON.stringify(afterBlock));
@@ -113,41 +107,41 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(!afterBlock.idem, 'the form drops its one-time key, so the next choice is a new request');
       await o.page.waitForTimeout(4500);
       expect(await card.evaluate((b) => b.disabled), 'Card is still disabled after the double-submit pause');
-      expect(!(await o.page.locator('button[value="plisio:BTC"]').evaluate((b) => b.disabled)), 'Bitcoin is usable again after the pause');
+      expect(!(await o.page.locator('button[value="nowpayments:BTC"]').evaluate((b) => b.disabled)), 'Bitcoin is usable again after the pause');
       await o.page.unroute('**/wallet/buy');
       expect(orders().length === 1 && orders()[0].coin === 'BTC', 'the refused attempt left one BTC order: ' + JSON.stringify(orders()));
       // "Check your orders" shows that Bitcoin order as still waiting for payment.
       const list = await o.ctx.newPage();
       await list.goto(base + '/wallet/orders');
       const listText = await list.locator('main').innerText();
-      expect(/Crypto \(Plisio\) · BTC/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
+      expect(/Crypto \(NOWPayments\) · BTC/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
       await list.close();
 
-      // USDT after a failed Bitcoin attempt: a new USDT order, and Plisio's page opens.
-      const toPlisio = (n) => o.page.waitForRequest((r) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(r.url()) && o.plisioHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
-      const usdtGo = toPlisio(1);
-      await o.page.locator('button[value="plisio:USDT"]').click();
-      expect(await usdtGo, 'USDT sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
+      // USDT after a failed Bitcoin attempt: a new USDT order, and NOWPayments' page opens.
+      const toNp = (n) => o.page.waitForRequest((r) => /^https:\/\/nowpayments\.io\/payment\/\?iid=45/.test(r.url()) && o.npHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
+      const usdtGo = toNp(1);
+      await o.page.locator('button[value="nowpayments:USDT"]').click();
+      expect(await usdtGo, 'USDT sets off for NOWPayments\' payment page: ' + o.npHits.join(' | '));
       // The address does not resolve here: wait for the browser's error page before moving on.
       await o.page.waitForURL((u) => !String(u).startsWith(base), { timeout: 15000 }).catch(() => {});
       await o.page.waitForLoadState().catch(() => {});
       expect(orders().length === 2 && orders()[1].coin === 'USDT', 'USDT made its own order (not a replay of Bitcoin): ' + JSON.stringify(orders()));
 
-      // Bitcoin from a fresh pop-up opens Plisio too.
+      // Bitcoin from a fresh pop-up opens NOWPayments too.
       await toChoose(o.page);
-      const btcGo = toPlisio(2);
-      await o.page.locator('button[value="plisio:BTC"]').click();
-      expect(await btcGo, 'Bitcoin sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
+      const btcGo = toNp(2);
+      await o.page.locator('button[value="nowpayments:BTC"]').click();
+      expect(await btcGo, 'Bitcoin sets off for NOWPayments\' payment page: ' + o.npHits.join(' | '));
       // Only the deliberate refusal above (Chrome reports it under the form's own address).
-      expect(o.violations.filter((v) => /form-action/.test(v)).length === 1, 'the browser never refused Plisio: ' + o.violations.join(' | '));
-      expect(o.plisioHits.length === 2 && o.plisioHits.every((u) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(u)), 'exactly the two invoice addresses, nothing else of Plisio\'s: ' + o.plisioHits.join(' | '));
+      expect(o.violations.filter((v) => /form-action/.test(v)).length === 1, 'the browser never refused NOWPayments: ' + o.violations.join(' | '));
+      expect(o.npHits.length === 2 && o.npHits.every((u) => /^https:\/\/nowpayments\.io\/payment\/\?iid=45/.test(u)), 'exactly the two invoice addresses, nothing else of NOWPayments\': ' + o.npHits.join(' | '));
       expect(!o.errors.length, 'no page errors: ' + o.errors.join(' | '));
       await o.ctx.close();
 
       // B. A player.
       const p = await open('player');
       await p.page.goto(base + '/wallet?buy=1');
-      expect(!(await p.page.locator('button[value^="plisio:"]').count()) && !(await p.page.locator('#payCryptoHead').count()), 'a player sees no Crypto option');
+      expect(!(await p.page.locator('button[value^="nowpayments:"]').count()) && !(await p.page.locator('#payCryptoHead').count()), 'a player sees no Crypto option');
       const cont = p.page.locator('[data-pay-step]');
       expect(await cont.isDisabled() && /Not on sale yet/.test(await cont.innerText()), 'a player cannot continue while sales are closed');
       // A player's order list never shows another account's orders.

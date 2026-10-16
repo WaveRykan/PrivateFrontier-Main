@@ -321,8 +321,8 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(fa.saveSettings(db, owner(db), { purchaseFeeMode: 'absorb', providerFeeName: 'testpay', providerFeePercent: '3', providerFeeFixed: '0.30' }).ok);
   assert.deepEqual(fa.settings(db).providerFees.testpay, { percentBps: 300, fixedCents: 30 });
   // Purchase costs beyond the provider fee (for the margin estimates), stored as exact integers.
-  assert.ok(fa.saveSettings(db, owner(db), { providerFeeName: 'plisio', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5', providerFxPercent: '1', providerSettlementFixed: '0.10', refundLossPercent: '1.5', businessTaxPercent: '23' }).ok);
-  assert.deepEqual(fa.settings(db).providerFees.plisio, { percentBps: 500, fixedCents: 0, methodBps: 250, fxBps: 100, settlementCents: 10 });
+  assert.ok(fa.saveSettings(db, owner(db), { providerFeeName: 'nowpayments', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5', providerFxPercent: '1', providerSettlementFixed: '0.10', refundLossPercent: '1.5', businessTaxPercent: '23' }).ok);
+  assert.deepEqual(fa.settings(db).providerFees.nowpayments, { percentBps: 500, fixedCents: 0, methodBps: 250, fxBps: 100, settlementCents: 10 });
   assert.equal(fa.settings(db).refundLossBps, 150); assert.equal(fa.settings(db).businessTaxBps, 2300);
   assert.ok(/Business tax/.test(fa.saveSettings(db, owner(db), { businessTaxPercent: '80' }).error));
   // Withdrawal minimum floor: $20 (owner decision).
@@ -334,7 +334,7 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
 // approval tick since October 2026: the provider's own live credentials are the gate), PostgreSQL, Cloudflare countries, an allowed country and the owner's two-step codes.
 (function tokenSalesNeedEveryCondition() {
   const db = ownerSeed();
-  const keys = ['PLISIO_SECRET_KEY', 'PUBLIC_URL', 'PLISIO_PUBLIC', 'PLISIO_OWNER_TEST', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
+  const keys = ['NOWPAYMENTS_API_KEY', 'NOWPAYMENTS_IPN_SECRET', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'PUBLIC_URL', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_OWNER_TEST', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const fstore = require('../lib/financeStore'), realStatus = fstore.status;
   const open = () => fa.tokenSalesChecklist(db).filter((c) => !c.ok).map((c) => c.key);
@@ -347,11 +347,12 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
     Object.assign(process.env, { TESTPAY_WEBHOOK_SECRET: 't'.repeat(24) });
     assert.ok(open().includes('provider'), 'the test provider is not a live provider');
     delete process.env.TESTPAY_WEBHOOK_SECRET;
-    // Plisio (the only payment provider) in public mode is live; its settlement limit is then a condition.
-    Object.assign(process.env, { PLISIO_SECRET_KEY: 'p'.repeat(24), PUBLIC_URL: 'https://tokenblox.example', PLISIO_PUBLIC: '1' });
-    assert.ok(!open().includes('provider'), 'a provider with live credentials counts (Plisio, public mode)');
-    assert.ok(open().includes('plisio_settlement'), 'with Plisio live, its settlement limit must be set above $0');
-    db.settings.finance = { ...(db.settings.finance || {}), plisioHeldCapCents: 100000 };
+    // NOWPayments (the only payment provider) in public mode is live; its payout wallets are then a condition.
+    Object.assign(process.env, { NOWPAYMENTS_API_KEY: 'k'.repeat(24), NOWPAYMENTS_IPN_SECRET: 's'.repeat(24), PUBLIC_URL: 'https://tokenblox.example', NOWPAYMENTS_PUBLIC: '1' });
+    assert.ok(!open().includes('provider'), 'a provider with live credentials counts (NOWPayments, public mode)');
+    assert.ok(open().includes('nowpayments_wallets'), 'with NOWPayments live, its payout wallets must be set');
+    Object.assign(process.env, { NOWPAYMENTS_BTC_ADDRESS: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', NOWPAYMENTS_USDT_ADDRESS: '0xdAC17F958D2ee523a2206206994597C13D831ec7' });
+    assert.ok(!open().includes('nowpayments_wallets'), 'valid payout wallets satisfy it');
     db.settings.countries = { byCountry: { IL: { token_purchase: true } } };
     Object.assign(process.env, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: 'e'.repeat(32) });
     owner(db).mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
@@ -1086,11 +1087,11 @@ const A = require('../lib/analytics');
   const db = shopDb();
   db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }];
   let est = econ.marginEstimates(db);
-  assert.ok(est.missing.some((m) => /Plisio fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing fees and taxes are listed, never assumed');
+  assert.ok(est.missing.some((m) => /NOWPayments fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing fees and taxes are listed, never assumed');
   const five = est.rows.find((r) => r.packageId === 'pkg_5');
   assert.deepEqual([five.taxCents, five.backingCents, five.marginCents], [0, 500, 229], 'no rule: no tax assumed; $5 backing is not profit');
   // Provider 5% + 2.5% method fee, VAT 27% included in the price (Hungary) and handled by the provider.
-  fa.saveSettings(db, owner(db), { providerFeeName: 'plisio', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5' });
+  fa.saveSettings(db, owner(db), { providerFeeName: 'nowpayments', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5' });
   db.settings.finance.taxRules = [{ country: 'HU', kind: 'vat', basisPoints: 2700, appliesTo: ['tokens'], collection: 'provider_included' }];
   est = econ.marginEstimates(db);
   const hu = est.rows.find((r) => r.packageId === 'pkg_5' && r.countries.includes('HU'));

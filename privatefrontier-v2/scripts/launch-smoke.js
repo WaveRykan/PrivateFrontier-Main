@@ -1,33 +1,36 @@
 'use strict';
-// Public launch with Plisio (owner decision, October 2026): players buy Tokens with BTC or USDT
-// (ERC-20), bought Tokens clear through Plisio settlement, cleared Tokens enter cash-prize matches,
-// winnings go on hold and are then withdrawn, and the owner pays withdrawals by hand in USDT
-// (ERC-20) and records each payout. No real money and no network: a stand-in answers for
-// api.plisio.net, and data/db.json is never touched.
+// Public launch with NOWPayments (owner decision, October 2026: NOWPayments replaced Plisio as the
+// only crypto provider): players buy Tokens with BTC or USDT (ERC-20), bought Tokens settle once
+// NOWPayments' payout to TokenBlox's wallet is proven on the blockchain, cleared Tokens enter
+// cash-prize matches, winnings go on hold and are then withdrawn, and the owner pays withdrawals
+// by hand in USDT (ERC-20) and records each payout. No real money and no network: stand-ins
+// answer for api.nowpayments.io and for Ethereum, and data/db.json is never touched.
 //
-//   Part A (in memory): the gates (nothing opens without PLISIO_PUBLIC, the Token sales switch and
-//   every condition; the Plisio settlement limit is a condition; payouts need PAYOUTS_MANUAL_USDT),
-//   every payment outcome for a player (paid, duplicate callbacks and job runs, underpaid also
-//   when Plisio says "completed", overpaid, expired with a partial payment, another invoice, a
-//   forged callback, a refund the owner made in Plisio), settlement within the limit, the owner's
-//   business deposit through Plisio, Tokens never withdrawable, Ethereum address checks, and the
-//   manual payout steps (start, confirm with the transaction hash, not sent) with their refusals,
-//   proof of payment on Ethereum, and (A7) "not sent" safety: "not found" never refunds; payout
-//   attempts and wallet nonces are recorded; a refund needs a final cancellation that covers every
-//   attempt's nonce, seen identically by every node on two checks; delayed, replaced, privately
-//   broadcast and late transfers; nodes that disagree, lag, fork or fail; one payout at a time with
-//   the wallet nonce stored before sending; the full cancellation procedure; no release without
-//   proof; and the address watched for 30 days after a refund.
+//   Part A (in memory): the gates (nothing opens without NOWPAYMENTS_PUBLIC, the Token sales
+//   switch and every condition; the payout wallets are a condition; payouts need
+//   PAYOUTS_MANUAL_USDT), every payment outcome for a player (paid, duplicate notifications and
+//   job runs, forged, unsigned and altered notifications, underpaid also when NOWPayments calls it
+//   finished, partially paid, overpaid, a repeated deposit, another coin, another price, a second
+//   payment, a lost notification found by its payment id, an expired payment, a delayed payment,
+//   a refund the owner made by hand), settlement proven on Ethereum or confirmed by the owner, the
+//   owner's business deposit through NOWPayments, Tokens never withdrawable, Ethereum address
+//   checks, and the manual payout steps (start, confirm with the transaction hash, not sent) with
+//   their refusals, proof of payment on Ethereum, and (A7) "not sent" safety: "not found" never
+//   refunds; payout attempts and wallet nonces are recorded; a refund needs a final cancellation
+//   that covers every attempt's nonce, seen identically by every node on two checks; delayed,
+//   replaced, privately broadcast and late transfers; nodes that disagree, lag, fork or fail; one
+//   payout at a time with the wallet nonce stored before sending; the full cancellation procedure;
+//   no release without proof; and the address watched for 30 days after a refund.
 //   The books (journal, backing, pools, payments) are checked after every part.
 //   Part B (HTTP, the real server.js in a throw-away folder in sandbox money mode, which only
-//   replaces the launch checklist and the country rules; Plisio, matches and payouts are the real
-//   code): players buy through /wallet/buy → Plisio invoice → signed callback → the payout job
-//   credits and settles; an underpaid order and a duplicate callback change nothing; a 1v1 cash
-//   match and a 2v2 cash match are played with the bought Tokens; a disputed cash match is decided
-//   by staff; winnings are held, released, and withdrawn to a USDT address; the owner starts and
-//   confirms the payout with a two-step code; the books balance at the end.
+//   replaces the launch checklist and the country rules; NOWPayments, matches and payouts are the
+//   real code): players buy through /wallet/buy → NOWPayments invoice → signed notification → the
+//   payout job credits and settles; an underpaid order and a duplicate notification change
+//   nothing; a 1v1 cash match and a 2v2 cash match are played with the bought Tokens; a disputed
+//   cash match is decided by staff; winnings are held, released, and withdrawn to a USDT address;
+//   the owner starts and confirms the payout with a two-step code; the books balance at the end.
 //
-//   node scripts/plisio-launch-smoke.js
+//   node scripts/launch-smoke.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -36,19 +39,21 @@ const crypto = require('crypto');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 
-const SECRET = 'plisio-launch-secret-' + crypto.randomBytes(8).toString('hex');
+const API_KEY = 'np-launch-key-' + crypto.randomBytes(8).toString('hex');
+const IPN_SECRET = 'np-launch-ipn-' + crypto.randomBytes(8).toString('hex');
 const EDGE = 'launch-edge-secret-0123456789abcdef';
-process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'plisio-launch-ledger-key-0123456789ab';
+process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'np-launch-ledger-key-0123456789abcdef';
 process.env.PF_QUIET_SECURITY_LOG = '1';
-process.env.PLISIO_SECRET_KEY = SECRET;
+process.env.NOWPAYMENTS_API_KEY = API_KEY;
+process.env.NOWPAYMENTS_IPN_SECRET = IPN_SECRET;
 process.env.PUBLIC_URL = 'https://tokenblox.example';
 process.env.TRUST_PROXY = 'cloudflare';
 process.env.CF_EDGE_SECRET = EDGE;
-for (const k of ['PLISIO_OWNER_TEST', 'PLISIO_PUBLIC', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'ETH_MIN_CONFIRMATIONS', 'PAYOUT_FROM_ADDRESS']) delete process.env[k];
+for (const k of ['NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'NOWPAYMENTS_IPN_IPS', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'ETH_MIN_CONFIRMATIONS', 'PAYOUT_FROM_ADDRESS', 'BTC_API_URL', 'BTC_API_URL_2']) delete process.env[k];
 
 const APP = path.join(__dirname, '..');
 const store = require('../lib/store');
-const plisio = require('../lib/plisio');
+const np = require('../lib/nowpayments');
 const payments = require('../lib/payments');
 const finance = require('../lib/finance');
 const journal = require('../lib/journal');
@@ -87,41 +92,30 @@ const books = (db, where) => {
   const issues = [...journal.verify(db), ...economy.backingIssues(db), ...finance.poolIssues(db), ...payments.integrityIssues(db)];
   eq(issues.map((i) => i.key), [], where + ': books balanced and consistent');
 };
-function signed(fields, secret = SECRET) {
-  const body = { ...fields };
-  body.verify_hash = crypto.createHmac('sha1', secret).update(JSON.stringify(fields)).digest('hex');
-  return JSON.stringify(body);
+// TokenBlox's payout wallets set in NOWPayments (where NOWPayments forwards each payment), and the
+// address NOWPayments sends from.
+const NP_USDT = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
+const NP_BTC = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+const NP_HOT = '0x' + '22'.repeat(20);
+const setWallets = () => Object.assign(process.env, { NOWPAYMENTS_USDT_ADDRESS: NP_USDT, NOWPAYMENTS_BTC_ADDRESS: NP_BTC });
+// The Ethereum node stand-in that carries NOWPayments' payouts in the current part.
+let chain = null;
+// NOWPayments stand-in (api.nowpayments.io), its notification signature and signed notifications.
+const npHelp = require('./helpers/nowpayments-api');
+const sigOf = (body, secret = IPN_SECRET) => npHelp.sigOf(body, secret);
+const notification = (rec) => npHelp.notification(rec, IPN_SECRET);
+const npApi = () => npHelp.npApi({ apiKey: API_KEY });
+const runSync = (db, api, nowMs = Date.now()) => np.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs });
+// NOWPayments reports a payment: its API knows it, its payout transaction reaches TokenBlox's USDT
+// wallet on the stand-in chain (mined unless `mined: false`), and a signed notification arrives.
+function paidAtNp(db, api, o, opts = {}) {
+  const rec = api.pay(o, opts);
+  if (rec.payout_hash && rec.pay_currency === 'usdterc20' && chain) chain.addTx(rec.payout_hash, { to: NP_USDT, cents: Math.round(rec.outcome_amount * 100), from: NP_HOT, block: opts.mined === false ? null : 980 });
+  const note = notification(rec);
+  const r = np.receiveIpn(db, note.raw, note.headers, '127.0.0.1');
+  assert.equal(r.status, 200, 'notification accepted: ' + JSON.stringify(r));
+  return { rec, ...note };
 }
-// Plisio's callback for an order (USDT ERC-20, client pays the commission: invoice_sum is the
-// order, invoice_total_sum = sum + commission), as in its documentation.
-function callbackFor(order, status, amount, extra = {}) {
-  const sum = (order.totalCents / 100).toFixed(6), comm = '0.500000';
-  return { txn_id: order.plisio.txnId, ipn_type: 'invoice', merchant: 'TokenBlox', merchant_id: '6650aa', amount, currency: 'USDT', psys_cid: 'USDT', order_number: order.id, order_name: 'TokenBlox Tokens', confirmations: '12', status, source_currency: 'USD', source_amount: (order.totalCents / 100).toFixed(2), source_rate: '1.000000', invoice_commission: comm, invoice_sum: sum, invoice_total_sum: order.plisio.invoiceTotalSum, comment: '', ...extra };
-}
-// Stand-in for api.plisio.net (fetchImpl for Part A; the same logic serves HTTP in Part B).
-function plisioApi() {
-  const ops = new Map(), balances = { BTC: '0', USDT: '0' }, rates = { BTC: '0.00001600', USDT: '1.000000' };
-  let n = 0;
-  const answer = (u) => {
-    if (u.searchParams.get('api_key') !== SECRET) return [401, { status: 'error', data: { name: 'Unauthorized', code: 401 } }];
-    if (u.pathname.endsWith('/invoices/new')) {
-      const id = 'f0e1d2c3b4a5' + String(++n).padStart(12, '0');
-      const usd = Number(u.searchParams.get('source_amount'));
-      const total = u.searchParams.get('currency') === 'BTC' ? (usd * 0.000016 * 1.005).toFixed(8) : (usd + 0.5).toFixed(6);
-      ops.set(id, { id, status: 'new', currency: u.searchParams.get('currency'), order: u.searchParams.get('order_number') });
-      return [200, { status: 'success', data: { txn_id: id, invoice_url: 'https://plisio.net/invoice/' + id, invoice_total_sum: total } }];
-    }
-    const bm = u.pathname.match(/\/balances\/([A-Z]+)$/);
-    if (bm) return [200, { status: 'success', data: { psys_cid: bm[1], currency: bm[1], balance: balances[bm[1]] } }];
-    if (u.pathname.endsWith('/currencies/USD')) return [200, { status: 'success', data: Object.entries(rates).map(([cid, r]) => ({ name: cid, cid, currency: cid, rate_usd: r, fiat: 'USD' })) }];
-    const m = u.pathname.match(/\/operations\/([A-Za-z0-9]+)$/);
-    if (m) return ops.has(m[1]) ? [200, { status: 'success', data: { id: m[1], status: ops.get(m[1]).status } }] : [404, { status: 'error', data: { code: 111 } }];
-    return [404, { status: 'error', data: { name: 'Not Found' } }];
-  };
-  const fetchImpl = async (url) => { const [status, body] = answer(new URL(url)); return { status, text: async () => JSON.stringify(body) }; };
-  return { ops, balances, rates, answer, fetchImpl };
-}
-const runSync = (db, api, nowMs = Date.now()) => plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs });
 // Local stand-in for an Ethereum mainnet JSON-RPC node (ETH_RPC_URL / ETH_RPC_URL_2).
 //   addTx(hash, opts) records a transaction: a USDT Transfer from `from` (the payout wallet by
 //     default) to `to`, or with `cancel: true` a 0 ETH transaction from the payout wallet to itself
@@ -192,17 +186,12 @@ function ethNode() {
 }
 
 async function order(db, api, user, pkg = 'pkg_10', kind = 'tokens', amountCents = null) {
-  const r = payments.createOrder(db, U(db, user), { packageId: pkg, kind, amountCents, providerName: 'plisio', coin: 'USDT', termsVersion: 'test' });
+  const r = payments.createOrder(db, U(db, user), { packageId: pkg, kind, amountCents, providerName: 'nowpayments', coin: 'USDT', termsVersion: 'test' });
   assert.ok(r.order, JSON.stringify(r));
-  const inv = await plisio.createInvoice(r.order, U(db, user), { fetchImpl: api.fetchImpl });
+  const inv = await np.createInvoice(r.order, U(db, user), { fetchImpl: api.fetchImpl });
   assert.ok(inv.record, JSON.stringify(inv));
-  r.order.plisio = inv.record;
+  r.order.nowpayments = inv.record;
   return r.order;
-}
-// Plisio confirms the order: its API says completed and a signed callback names the amounts.
-function paidAtPlisio(db, api, o, amount = o.plisio.invoiceTotalSum, status = 'completed') {
-  api.ops.get(o.plisio.txnId).status = status;
-  return plisio.receiveCallback(db, signed(callbackFor(o, status, amount)), {}, '127.0.0.1');
 }
 function ownerMfa(db) {
   const owner = U(db, OWNER), setup = mfa.beginSetup(owner);
@@ -220,27 +209,34 @@ function launchReady(db) {
   // ---------------- A1. the gates ----------------
   {
     const db = world();
-    ok(!plisio.enabled() && !plisio.live(), 'a secret key alone switches nothing on');
-    process.env.PLISIO_PUBLIC = '1';
-    ok(plisio.enabled() && plisio.live() && payments.liveProviderConfigured(), 'PLISIO_PUBLIC=1: Plisio is a live provider');
-    ok(plisio.allowedFor(db, U(db, ALPHA)), 'players may use Plisio in public mode');
-    ok(!plisio.allowedFor(db, U(db, ALPHA), 'capital') && plisio.allowedFor(db, U(db, OWNER), 'capital'), 'business deposits are the owner\'s alone');
-    ok(!plisio.ownerBypass(db, U(db, OWNER)), 'without PLISIO_OWNER_TEST the owner has no bypass either');
+    ok(!np.enabled() && !np.live(), 'the keys alone switch nothing on');
+    process.env.NOWPAYMENTS_PUBLIC = '1';
+    ok(np.enabled() && np.live() && payments.liveProviderConfigured(), 'NOWPAYMENTS_PUBLIC=1: NOWPayments is a live provider');
+    ok(np.allowedFor(db, U(db, ALPHA)), 'players may use NOWPayments in public mode');
+    ok(!np.allowedFor(db, U(db, ALPHA), 'capital') && np.allowedFor(db, U(db, OWNER), 'capital'), 'business deposits are the owner\'s alone');
+    ok(!np.ownerBypass(db, U(db, OWNER)), 'without NOWPAYMENTS_OWNER_TEST the owner has no bypass either');
     ok(!fa.tokenSalesActive(db), 'Token sales stay closed until the owner switches them on');
-    eq(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT', termsVersion: 't' }).error, 'Buying Tokens is not available yet. Nothing was charged.', 'a player is refused on the server while Token sales are closed');
-    eq(payments.createOrder(db, U(db, OWNER), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT', termsVersion: 't' }).error, 'Buying Tokens is not available yet. Nothing was charged.', 'and so is the owner (no owner test)');
+    eq(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).error, 'Buying Tokens is not available yet. Nothing was charged.', 'a player is refused on the server while Token sales are closed');
+    eq(payments.createOrder(db, U(db, OWNER), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).error, 'Buying Tokens is not available yet. Nothing was charged.', 'and so is the owner (no owner test)');
+    eq(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT', termsVersion: 't' }).error, 'That payment method is not available.', 'Plisio is not a payment method any more');
     const sales = () => Object.fromEntries(fa.tokenSalesChecklist(db).map((c) => [c.key, c.ok]));
-    eq([sales().provider, sales().edge, sales().countries, sales().plisio_settlement, sales().storage, sales().mfa], [true, true, true, false, false, false], 'conditions: provider, edge and countries met; the settlement limit, PostgreSQL and the owner\'s two-step codes not yet');
+    eq([sales().provider, sales().edge, sales().countries, sales().nowpayments_wallets, sales().storage, sales().mfa], [true, true, true, false, false, false], 'conditions: provider, edge and countries met; the payout wallets, PostgreSQL and the owner\'s two-step codes not yet');
     ok(/every condition/.test(fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' }).error || ''), 'Token sales cannot be switched on before every condition is met');
     launchReady(db);
-    ok(!sales().plisio_settlement, 'the Plisio settlement limit is still $0');
-    ok(!fa.saveSettings(db, U(db, OWNER), { plisioHeldCapCents: '500' }).error, 'owner sets the limit to $500');
+    process.env.NOWPAYMENTS_USDT_ADDRESS = 'not-an-address';
+    ok(!sales().nowpayments_wallets && /NOWPAYMENTS_USDT_ADDRESS/.test(np.walletProblem()), 'an invalid payout wallet does not count');
+    setWallets();
     ok(Object.values(sales()).every(Boolean), 'every Token sales condition met');
     ok(!fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' }).error && fa.tokenSalesActive(db), 'the owner switches Token sales on');
-    ok(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT', termsVersion: 't' }).order, 'now a player can order with Plisio');
-    ok(/Bitcoin|Tether/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT_TRX', termsVersion: 't' }).error || ''), 'only BTC and USDT on Ethereum');
+    ok(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).order, 'now a player can order with NOWPayments');
+    ok(/Bitcoin|Tether/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT_TRX', termsVersion: 't' }).error || ''), 'only BTC and USDT on Ethereum');
+    // NOWPayments' minimum for a coin, once known, refuses a package below it before any invoice.
+    np.setMinimumForTests('USDT', 2000);
+    ok(/minimum/.test(payments.createOrder(db, U(db, BRAVO), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).error || ''), 'a $12.99 package is refused for USDT below a $20 minimum');
+    ok(payments.createOrder(db, U(db, BRAVO), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'BTC', termsVersion: 't' }).order, 'Bitcoin still works for it');
+    np.setMinimumForTests('USDT', null);
     db.settings.finance.emergencyPause = true;
-    ok(!plisio.allowedFor(db, U(db, ALPHA)) && !fa.tokenSalesActive(db), 'the emergency pause closes Plisio at once');
+    ok(!np.allowedFor(db, U(db, ALPHA)) && !fa.tokenSalesActive(db), 'the emergency pause closes NOWPayments at once');
     db.settings.finance.emergencyPause = false;
     // Real money (cash matches and withdrawals) needs a payout method too.
     const launch = () => Object.fromEntries(fa.launchChecklist(db).map((c) => [c.key, c.ok]));
@@ -263,98 +259,150 @@ function launchReady(db) {
   }
 
   // ---------------- A2. every payment outcome for a player ----------------
-  const api = plisioApi();
+  const api = npApi();
   {
+    // Settlement is proven on Ethereum: a local node stand-in carries NOWPayments' payouts.
+    chain = ethNode();
+    process.env.ETH_RPC_URL = await chain.listen();
     const db = world();
     launchReady(db);
-    fa.saveSettings(db, U(db, OWNER), { plisioHeldCapCents: '500' });
     fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' });
     ok(fa.tokenSalesActive(db), 'Token sales on');
-    // Paid in full; the callback twice, the job three times: credited once.
+    let t = Date.now();
+    const later = () => (t += 3 * 60000);
+    // Paid in full; the notification twice, the job three times: credited once.
     const o1 = await order(db, api, ALPHA);
-    eq(o1.totalCents, 1299, 'the order is the package price (Plisio adds its commission on its own page: no surcharge)');
-    paidAtPlisio(db, api, o1);
-    eq(plisio.receiveCallback(db, signed(callbackFor(o1, 'completed', o1.plisio.invoiceTotalSum)), {}, '127.0.0.1').message, 'Already recorded.', 'a repeated callback is recognised');
-    await runSync(db, api); await runSync(db, api); await runSync(db, api);
-    eq(o1.status, 'captured', 'confirmed through Plisio\'s API');
+    eq(o1.totalCents, 1299, 'the order is the package price (TokenBlox pays NOWPayments\' fee: no surcharge)');
+    const inv = api.invoices.get(o1.nowpayments.invoiceId);
+    eq([inv.price_amount, inv.price_currency, inv.pay_currency, inv.order_id, inv.is_fixed_rate, inv.is_fee_paid_by_user, inv.ipn_callback_url], [12.99, 'usd', 'usdterc20', o1.id, true, false, 'https://tokenblox.example/api/payments/webhook/nowpayments'], 'invoice: the exact USD total, USDT ERC-20 only, fixed rate, fee paid by TokenBlox, TokenBlox\'s notification address');
+    ok(/^https:\/\/nowpayments\.io\//.test(o1.nowpayments.invoiceUrl) && payments.reusable(o1), 'the payment page is on nowpayments.io and a retry goes back to it');
+    const p1 = paidAtNp(db, api, o1, { mined: false });
+    eq(np.receiveIpn(db, p1.raw, p1.headers, '127.0.0.1').message, 'Already recorded.', 'a repeated notification is recognised');
+    eq(o1.status, 'created', 'a notification alone credits nothing');
+    await runSync(db, api, later()); await runSync(db, api, later()); await runSync(db, api, later());
+    eq(o1.status, 'captured', 'confirmed through NOWPayments\' API');
     eq(finance.poolBalances(db, ALPHA.id).funded_pending, 1000, '10 Tokens credited once, clearing (no business funds yet: not instant)');
     eq(journal.journal(db).filter((e) => e.idemKey === 'order:' + o1.id + ':captured').length, 1, 'one capture in the journal');
-    eq(o1.plisio.fee?.status, 'ok', 'Plisio\'s commission is read from its own figures');
-    eq([o1.plisio.fee.payer, o1.plisio.fee.feeCents], ['client', 0], 'the buyer paid Plisio\'s commission: no cost to TokenBlox');
-    // A forged callback (wrong key) is refused and changes nothing.
-    const forged = plisio.receiveCallback(db, signed(callbackFor(o1, 'completed', '999'), 'not-the-key-0123456789'), {}, '127.0.0.1');
-    eq(forged.status, 422, 'forged callback refused');
-    // Underpaid, even when Plisio's own tolerance calls it completed: no Tokens.
-    const o2 = await order(db, api, BRAVO);
-    paidAtPlisio(db, api, o2, '12.000000');
-    await runSync(db, api);
-    eq([o2.status, finance.poolBalances(db, BRAVO.id).funded_pending, finance.poolBalances(db, BRAVO.id).funded], ['created', 0, 0], 'underpaid: no Tokens');
-    ok(/Underpaid/.test(o2.plisio.review || ''), 'the owner is told to check it: ' + o2.plisio.review);
-    // Expired after a partial payment: failed, no Tokens, the owner is told to return it.
-    const o3 = await order(db, api, BRAVO);
-    plisio.receiveCallback(db, signed(callbackFor(o3, 'expired', '3.000000')), {}, '127.0.0.1');
-    api.ops.get(o3.plisio.txnId).status = 'expired';
-    await runSync(db, api);
-    eq(o3.status, 'failed', 'expired invoice: order failed');
-    ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_partial_payment' && f.detail.includes(o3.id)), 'partial payment flagged for a manual return');
-    // Overpaid (Plisio "mismatch"): the order's Tokens only, and the owner is told.
-    const o4 = await order(db, api, BRAVO);
-    paidAtPlisio(db, api, o4, '20.000000', 'mismatch');
-    await runSync(db, api);
-    eq([o4.status, finance.poolBalances(db, BRAVO.id).funded_pending], ['captured', 1000], 'overpaid: exactly the package\'s Tokens');
-    ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_overpaid'), 'overpayment flagged');
-    // A callback for another invoice id of the same order (switched coin) is never credited.
-    const o5 = await order(db, api, BRAVO);
-    const other = { ...callbackFor(o5, 'completed', o5.plisio.invoiceTotalSum), txn_id: 'ffffffffffff000000000099' };
-    plisio.receiveCallback(db, signed(other), {}, '127.0.0.1');
-    await runSync(db, api);
-    eq(o5.status, 'created', 'another invoice id is not credited');
-    // Money Plisio received but did not use for Tokens is owed back, never credited: o2's 12
-    // (underpaid), o3's 3 (expired), o4's 6.51 over its 13.49 invoice, o5's 13.49 (another invoice).
-    eq(plisio.settlementView(db).owedOpen.map((r) => [r.order.id, r.owed.kind, r.owed.amount]), [[o2.id, 'review', '12'], [o3.id, 'partial', '3'], [o4.id, 'overpaid', '6.51'], [o5.id, 'other_invoice', '13.49']], 'each received-but-unused amount is owed back');
-    // That money is in Plisio's balance but is not counted for settlement: the balance must still
-    // hold the two paid orders' 12.99 USDT each on top of the 35 USDT owed back.
-    api.balances.USDT = '25.980000';
-    await runSync(db, api, Date.now() + 3 * 60000);
-    ok(!o1.settledAt && db.finance.plisioHeld.shortfallOrderId === o1.id, 'owed-back money never stands in for a paid order\'s money');
-    // Settlement: within the $500 limit, once Plisio's balance holds the money (the two paid
-    // orders left 12.99 USDT each there; Plisio's commission was paid on top by the buyers).
-    api.balances.USDT = '60.980000';
-    await runSync(db, api, Date.now() + 6 * 60000);
-    ok(o1.settledAt && o4.settledAt, 'both confirmed payments settled within the limit');
+    eq([o1.nowpayments.fee?.status, o1.nowpayments.fee?.feeCents], ['ok', 10], 'NOWPayments\' fee from its own figures: 0.10 of 12.99 USDT kept = 10¢');
+    ok(!o1.settledAt && o1.nowpayments.proof?.state === 'pending', 'not settled while the payout to the wallet is unconfirmed: ' + JSON.stringify(o1.nowpayments.proof));
+    chain.mineTx(p1.rec.payout_hash, 980, Math.ceil(Date.now() / 1000));
+    await runSync(db, api, later());
+    ok(o1.settledAt, 'settled once the payout to TokenBlox\'s wallet is confirmed on Ethereum');
     eq([finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, ALPHA.id).funded_pending], [1000, 0], 'Alpha\'s Tokens are cleared: usable for cash matches');
-    // A refund the owner made by hand in Plisio: the Tokens go back.
-    const r = plisio.recordManualRefund(db, U(db, OWNER), o4.id, 'Refunded in Plisio at the player\'s request');
+    eq(journal.balance(db, 'expense:provider_fees'), 10, 'the fee is booked once, with the settlement');
+    eq(journal.balance(db, 'provider:nowpayments:settled'), 1289, 'settled money = what reached the wallet');
+    // Forged, unsigned and altered notifications are refused and change nothing.
+    eq(np.receiveIpn(db, p1.raw, { 'x-nowpayments-sig': sigOf(JSON.parse(p1.raw), 'not-the-ipn-secret-0123456789') }, '127.0.0.1').status, 401, 'wrong secret refused');
+    eq(np.receiveIpn(db, p1.raw, {}, '127.0.0.1').status, 401, 'no signature refused');
+    eq(np.receiveIpn(db, p1.raw.replace('"actually_paid":12.99', '"actually_paid":99'), p1.headers, '127.0.0.1').status, 401, 'a body changed after signing is refused');
+    // Underpaid, even when NOWPayments' own tolerance calls it finished: no Tokens.
+    const o2 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o2, { paid: '12.000000' });
+    await runSync(db, api, later());
+    eq([o2.status, finance.poolBalances(db, BRAVO.id).funded_pending, finance.poolBalances(db, BRAVO.id).funded], ['created', 0, 0], 'underpaid: no Tokens');
+    ok(/Underpaid/.test(np.paymentsOf(o2)[0].review || ''), 'the owner is told to check it: ' + np.paymentsOf(o2)[0].review);
+    // Partially paid: no Tokens, the owner is told to return it.
+    const o3 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o3, { status: 'partially_paid', paid: '3.000000' });
+    await runSync(db, api, later());
+    eq(o3.status, 'created', 'partially paid: no Tokens');
+    ok((db.finance.riskFlags || []).some((f) => f.type === 'nowpayments_partial_payment' && f.detail.includes(o3.id)), 'partial payment flagged for a manual return');
+    // Overpaid: the order's Tokens only, and the owner is told.
+    const o4 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o4, { paid: '20.000000' });
+    await runSync(db, api, later());
+    eq([o4.status, finance.poolBalances(db, BRAVO.id).funded], ['cleared', 1000], 'overpaid: the package\'s Tokens only (settled and cleared)');
+    ok((db.finance.riskFlags || []).some((f) => f.type === 'nowpayments_overpaid'), 'overpayment flagged');
+    // A repeated deposit to an earlier payment's address is never credited automatically.
+    const o5 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o5, { parent: '6000000002' });
+    await runSync(db, api, later());
+    eq(o5.status, 'created', 'repeated deposit: not credited');
+    // Paid in another coin (a wrong-asset deposit): never credited.
+    const o6 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o6, { coinCode: 'btc' });
+    await runSync(db, api, later());
+    eq(o6.status, 'created', 'another coin: not credited');
+    // A payment whose price is not the order total: never credited.
+    const o7 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o7, { price: '1.00' });
+    await runSync(db, api, later());
+    eq(o7.status, 'created', 'another price: not credited');
+    // A second finished payment for an order already paid: owed back, never a second credit.
+    paidAtNp(db, api, o1, {});
+    await runSync(db, api, later());
+    eq(journal.journal(db).filter((e) => e.idemKey === 'order:' + o1.id + ':captured').length, 1, 'a second payment never credits twice');
+    // Money received but not used for Tokens is owed back, never credited.
+    eq(np.view(db).owedOpen.map((r) => [r.order.id, r.owed.kind, r.owed.amount]), [[o1.id, 'extra', '12.99'], [o2.id, 'partial', '12'], [o3.id, 'partial', '3'], [o4.id, 'overpaid', '7.01'], [o5.id, 'repeat', '12.99'], [o6.id, 'review', '0.00020784'], [o7.id, 'review', '12.99']], 'each received-but-unused amount is owed back');
+    const owed = np.view(db).owedOpen[0];
+    ok(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 12.99 USDT to the address Alpha gave Support').ok, 'the owner records a return');
+    eq(np.recordOwedReturned(db, U(db, OWNER), owed.order.id, owed.owed.id, '0x' + 'ab'.repeat(32), 'Returned 12.99 USDT to the address again').error, 'This amount is already returned.', 'once');
+    // A lost notification: the owner adds the payment id from NOWPayments' dashboard; NOWPayments'
+    // answer must still name this order.
+    const o8 = await order(db, api, ALPHA);
+    const lost = api.pay(o8, {});
+    chain.addTx(lost.payout_hash, { to: NP_USDT, cents: Math.round(lost.outcome_amount * 100), from: NP_HOT, block: 980 });
+    await runSync(db, api, later());
+    eq(o8.status, 'created', 'nothing is known without a notification');
+    ok(np.addPaymentId(db, U(db, OWNER), o8.id, String(lost.payment_id), 'Alpha says they paid; id from the dashboard').ok, 'the owner adds the payment id');
+    eq(np.addPaymentId(db, U(db, OWNER), o2.id, String(lost.payment_id), 'the same id for another order').error, 'That payment id belongs to another order.', 'one order per payment id');
+    await runSync(db, api, later());
+    ok(['captured', 'settled', 'cleared'].includes(o8.status), 'credited after NOWPayments confirmed it: ' + o8.status);
+    // A refund the owner made by hand: the Tokens go back.
+    const r = np.recordManualRefund(db, U(db, OWNER), o4.id, 'Refunded from the wallet at the player\'s request');
     ok(r.ok && o4.status === 'refunded', 'refund recorded');
     eq(finance.poolBalances(db, BRAVO.id).funded, 0, 'the refunded order\'s Tokens are gone');
-    eq(plisio.recordManualRefund(db, U(db, OWNER), o4.id, 'Refunded in Plisio again by mistake').error, 'This refund is already recorded.', 'a refund is recorded once');
-    ok(plisio.recordManualRefund(db, U(db, ALPHA), o1.id, 'not the owner trying this').error, 'only the owner records refunds');
+    eq(np.recordManualRefund(db, U(db, OWNER), o4.id, 'Refunded from the wallet again by mistake').error, 'This refund is already recorded.', 'a refund is recorded once');
+    ok(np.recordManualRefund(db, U(db, ALPHA), o1.id, 'not the owner trying this').error, 'only the owner records refunds');
+    ok(payments.onHold(db, BRAVO.id), 'the refund puts a payment hold on the account');
+    payments.liftSettledHolds(db);
+    ok(!payments.onHold(db, BRAVO.id), 'nothing was spent, so the hold ends on the next tick');
+    // Expired with nothing paid: the order waits for its invoice to end, then fails; a payment
+    // NOWPayments confirms later is still checked and credited once (delayed payment).
+    const o9 = await order(db, api, BRAVO);
+    paidAtNp(db, api, o9, { status: 'expired', paid: '0' });
+    await runSync(db, api, later());
+    eq(o9.status, 'created', 'an expired payment does not end the order while its invoice can still be used');
+    await runSync(db, api, Date.now() + np.FAIL_AFTER_MS + 60000);
+    eq(o9.status, 'failed', 'a day later, nothing under way: the order failed');
+    paidAtNp(db, api, o9, {});
+    await runSync(db, api, Date.now() + np.FAIL_AFTER_MS + 5 * 60000);
+    eq([o9.status === 'failed', journal.journal(db).filter((e) => e.idemKey === 'order:' + o9.id + ':captured').length], [false, 1], 'a delayed payment is still credited, once');
     // Tokens are never withdrawable: withdrawals come only from Real Money winnings.
     eq(cash.cashBalances(db, ALPHA.id).available, 0, 'bought Tokens are not Real Money');
     books(db, 'A2');
   }
 
-  // ---------------- A3. the owner's business deposit through Plisio; instant Tokens ----------------
+  // ---------------- A3. the owner's business deposit through NOWPayments; instant Tokens ----------------
   {
     const db = world();
     launchReady(db);
-    fa.saveSettings(db, U(db, OWNER), { plisioHeldCapCents: '100000' });
     fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' });
-    ok(payments.createOrder(db, U(db, ALPHA), { kind: 'capital', amountCents: 50000, providerName: 'plisio', coin: 'USDT', termsVersion: 'owner' }).error, 'a player cannot pay business money in');
+    ok(payments.createOrder(db, U(db, ALPHA), { kind: 'capital', amountCents: 50000, providerName: 'nowpayments', coin: 'USDT', termsVersion: 'owner' }).error, 'a player cannot pay business money in');
     const dep = await order(db, api, OWNER, null, 'capital', 50000);
     eq([dep.kind, dep.totalCents], ['capital', 50000], '$500 business deposit');
-    ok(/business deposit/.test(plisio.invoiceParams(dep).order_name), 'named as a deposit on Plisio\'s page');
-    paidAtPlisio(db, api, dep);
-    api.balances.USDT = '500.000000';
+    ok(/business deposit/.test(np.invoiceParams(dep).order_description), 'named as a deposit on NOWPayments\' page');
+    paidAtNp(db, api, dep, {});
     await runSync(db, api, Date.now() + 10 * 60000);
     eq(journal.balance(db, 'equity:owner_capital'), -50000, 'booked as owner capital');
-    ok(dep.settledAt, 'settled within the limit');
+    ok(dep.settledAt, 'settled once its payout reached the wallet');
     ok(economy.position(db).available > 0, 'business funds available: ' + economy.position(db).available);
     // With business funds covering it, a player's purchase is usable at once.
     const o = await order(db, api, ALPHA, 'pkg_50');
-    paidAtPlisio(db, api, o);
+    paidAtNp(db, api, o, { mined: false });
     await runSync(db, api, Date.now() + 20 * 60000);
     eq([o.instant, finance.poolBalances(db, ALPHA.id).funded], [true, 5000], 'instant Tokens when business funds cover them');
+    // Without the blockchain check, the owner confirms by hand that a payment reached the wallet.
+    const keep = process.env.ETH_RPC_URL; delete process.env.ETH_RPC_URL;
+    const o2 = await order(db, api, BRAVO, 'pkg_50');
+    paidAtNp(db, api, o2, {});
+    await runSync(db, api, Date.now() + 30 * 60000);
+    ok(o2.status === 'captured' && np.settleStop(o2) === 'manual', 'credited; settlement waits for the owner');
+    ok(/transaction/.test(np.confirmReceived(db, U(db, OWNER), o2.id, 'abc', 'Checked the wallet').error || ''), 'a transaction is required');
+    ok(np.confirmReceived(db, U(db, OWNER), o2.id, '0x' + 'cd'.repeat(32), 'Checked the USDT wallet in Etherscan').ok, 'the owner confirms it arrived');
+    await runSync(db, api, Date.now() + 40 * 60000);
+    ok(o2.settledAt, 'then it settles');
+    process.env.ETH_RPC_URL = keep;
     books(db, 'A3');
   }
 
@@ -374,15 +422,15 @@ function launchReady(db) {
     const node = ethNode();
     process.env.ETH_RPC_URL = await node.listen();
     process.env.PAYOUT_FROM_ADDRESS = PAYOUT_WALLET;
+    // The same node carries NOWPayments' payouts to TokenBlox's wallet.
+    chain = node;
     const db = world();
     launchReady(db);
-    fa.saveSettings(db, U(db, OWNER), { plisioHeldCapCents: '100000' });
     fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' });
     const dep = await order(db, api, OWNER, null, 'capital', 50000);
-    paidAtPlisio(db, api, dep);
-    api.balances.USDT = '1000.000000';
+    paidAtNp(db, api, dep);
     await runSync(db, api, Date.now() + 30 * 60000);
-    for (const p of [ALPHA, BRAVO]) { const o = await order(db, api, p, 'pkg_50'); paidAtPlisio(db, api, o); }
+    for (const p of [ALPHA, BRAVO]) { const o = await order(db, api, p, 'pkg_50'); paidAtNp(db, api, o); }
     await runSync(db, api, Date.now() + 40 * 60000);
     eq([finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, BRAVO.id).funded], [5000, 5000], 'both players hold 50 cleared Tokens');
     ok(!fa.saveSettings(db, U(db, OWNER), { realMoneyEnabled: '1' }).error && fa.realMoneyActive(db), 'every launch condition met: the owner switches real money on');
@@ -990,13 +1038,13 @@ function launchReady(db) {
 
   console.log('Part A passed (' + checks + ' checks)');
   await partB();
-  console.log('TokenBlox Plisio launch checks passed (' + checks + ' checks)');
+  console.log('TokenBlox launch checks passed (' + checks + ' checks)');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // ======================================================================= Part B (HTTP)
 async function partB() {
-  const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-plisio-launch-'));
+  const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-launch-'));
   const PORT = 5800 + Math.floor(Math.random() * 900);
   const TESTPAY = 'launch-testpay-' + crypto.randomBytes(8).toString('hex');
   let child = null;
@@ -1010,13 +1058,15 @@ async function partB() {
   const dbFile = path.resolve(sstore.DB_FILE);
   ok(dbFile.startsWith(SANDBOX + path.sep), 'the server writes only inside its sandbox');
 
-  // Local stand-in for api.plisio.net, reached over HTTP by the server (PLISIO_API_BASE).
-  const api = plisioApi();
-  const apiServer = http.createServer((req, res) => { const [status, body] = api.answer(new URL(req.url, 'http://x')); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
+  // Local stand-in for api.nowpayments.io, reached over HTTP by the server (NOWPAYMENTS_API_BASE).
+  const api = npApi();
+  const apiServer = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const [status, body] = api.answer(req.method, new URL(req.url, 'http://x'), b ? JSON.parse(b) : null, req.headers); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }); });
   await new Promise((r) => apiServer.listen(0, '127.0.0.1', r));
   // Local Ethereum node: the owner's USDT payout is verified on it before it counts as paid.
   const node = ethNode();
   const ETH_RPC = await node.listen();
+  // It also carries NOWPayments' payouts to TokenBlox's wallet (the settlement proof).
+  chain = node;
 
   const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
   const db = sstore.defaultDb();
@@ -1029,14 +1079,14 @@ async function partB() {
     { id: 'team_bb000000000002', name: 'Reef Bravo', tag: 'RB', ownerId: W.charlie.id, memberIds: [W.charlie.id, W.delta.id], createdAt: iso(20 * DAY) }
   ];
   db.settings.resultDelaySeconds = 1;
-  db.settings.finance = { ...(db.settings.finance || {}), plisioHeldCapCents: 200000, packages: [{ id: 'pkg_50', priceCents: 5699, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_100', priceCents: 11099, tokens: 10000, bonusTokens: 0, active: true }] };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_50', priceCents: 5699, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_100', priceCents: 11099, tokens: 10000, bonusTokens: 0, active: true }] };
   const sessions = {};
-  for (const [k, u] of Object.entries(W)) sessions[k] = lib('auth.js').createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'plisio-launch-smoke' });
+  for (const [k, u] of Object.entries(W)) sessions[k] = lib('auth.js').createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'launch-smoke' });
   fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
   const serverErrors = [];
   const boot = () => {
-    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, PLISIO_SECRET_KEY: SECRET, PLISIO_PUBLIC: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/api/v1', PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: ETH_RPC, PAYOUT_FROM_ADDRESS: PAYOUT_WALLET } });
+    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN_SECRET, NOWPAYMENTS_PUBLIC: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/v1', NOWPAYMENTS_USDT_ADDRESS: NP_USDT, NOWPAYMENTS_BTC_ADDRESS: NP_BTC, PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: ETH_RPC, PAYOUT_FROM_ADDRESS: PAYOUT_WALLET } });
     child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
     return waitFor(async () => (await request('GET', '/login')).status === 200, 20000, 'server start');
   };
@@ -1069,25 +1119,25 @@ async function partB() {
     assert.match(msgOf(r), /Code confirmed/, 'two-step code: ' + msgOf(r));
     mfaAt = Date.now();
   }
-  // A Plisio checkout from the order page: the server makes the invoice (on a GET) and sends the
-  // browser to Plisio's page; then Plisio confirms (API status + signed callback).
+  // A NOWPayments checkout from the order page: the server makes the invoice (on a GET) and sends
+  // the browser to NOWPayments' page; then NOWPayments confirms (its API + a signed notification).
   async function checkout(who, location) {
     const id = (location.match(/ord_[a-f0-9]{16}/) || [])[0];
     assert.ok(id, 'order page: ' + location);
     const pay = await get(who, '/wallet/orders/' + id + '/pay');
-    eq([pay.status, /^https:\/\/plisio\.net\/invoice\//.test(pay.location)], [303, true], 'sent to the Plisio invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
+    eq([pay.status, /^https:\/\/nowpayments\.io\/payment\/\?iid=\d+$/.test(pay.location)], [303, true], 'sent to the NOWPayments invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
     return id;
   }
-  async function plisioPays(id, amount = null, status = 'completed') {
-    const o = orderIn(live(), id);
-    api.ops.get(o.plisio.txnId).status = status;
-    const body = signed(callbackFor(o, status, amount || o.plisio.invoiceTotalSum));
-    const r = await request('POST', '/api/payments/webhook/plisio?json=true', { raw: body, headers: { 'content-type': 'application/json' } });
-    eq(r.status, 200, 'callback accepted: ' + r.body);
-    return body;
+  async function npPays(id, opts = {}) {
+    const rec = api.pay(orderIn(live(), id), opts);
+    if (rec.payout_hash) node.addTx(rec.payout_hash, { to: NP_USDT, cents: Math.round(rec.outcome_amount * 100), from: NP_HOT, block: 980 });
+    const note = notification(rec);
+    const r = await request('POST', '/api/payments/webhook/nowpayments', { raw: note.raw, headers: note.headers });
+    eq(r.status, 200, 'notification accepted: ' + r.body);
+    return note;
   }
   const buy = async (who, pkg = 'pkg_50') => {
-    const r = await post(who, '/wallet/buy', { packageId: pkg, kind: 'tokens', provider: 'plisio:USDT', acceptTerms: '1' });
+    const r = await post(who, '/wallet/buy', { packageId: pkg, kind: 'tokens', provider: 'nowpayments:USDT', acceptTerms: '1' });
     eq(r.status, 303, 'buy: ' + msgOf(r));
     return checkout(who, r.location);
   };
@@ -1107,40 +1157,43 @@ async function partB() {
     // The Wallet pop-up offers Crypto to players (public mode, Token sales open in sandbox mode).
     {
       const w = await get('alpha', '/wallet');
-      ok(/value="plisio:USDT"/.test(w.body) && /value="plisio:BTC"/.test(w.body), 'players see BTC and USDT');
+      ok(/value="nowpayments:USDT"/.test(w.body) && /value="nowpayments:BTC"/.test(w.body) && !/plisio/i.test(w.body), 'players see BTC and USDT through NOWPayments, and no Plisio');
       ok(!/owner live test/.test(w.body), 'no owner-test wording for players');
     }
-    // B1. The owner pays $1,000 of business money in through Plisio; it settles.
+    // B1. The owner pays $1,000 of business money in through NOWPayments; it settles.
     {
       await ownerCode();
       const fin = await get('owner', '/admin/finance');
-      ok(/name="provider"[^>]*>[\s\S]*?value="plisio:USDT"/.test(fin.body), 'Admin → Finance offers a Plisio business deposit');
-      const r = await post('owner', '/admin/finance/capital', { amount: '1000', provider: 'plisio:USDT' });
+      ok(/name="provider"[^>]*>[\s\S]*?value="nowpayments:USDT"/.test(fin.body), 'Admin → Finance offers a NOWPayments business deposit');
+      ok(/api\/payments\/webhook\/nowpayments/.test(fin.body), 'Admin → Finance shows the notification address to give NOWPayments');
+      const r = await post('owner', '/admin/finance/capital', { amount: '1000', provider: 'nowpayments:USDT' });
       const id = await checkout('owner', r.location);
-      api.balances.USDT = '1000.500000';
-      await plisioPays(id);
+      await npPays(id);
       await waitFor(() => Boolean(orderIn(live(), id)?.settledAt), 20000, 'deposit captured and settled');
       const d = live();
       eq(sjournal.balance(d, 'equity:owner_capital'), -100000, '$1,000 owner capital');
       ok(seconomy.position(d).available > 0, 'business funds available');
     }
     // B2. Four players buy 50 Tokens each (instant: business funds cover them). A repeated
-    // callback and an underpaid order change nothing.
+    // notification and an underpaid order change nothing.
     const bought = {};
-    for (const who of ['alpha', 'bravo', 'charlie', 'delta']) { bought[who] = await buy(who); await plisioPays(bought[who]); }
+    for (const who of ['alpha', 'bravo', 'charlie', 'delta']) { bought[who] = await buy(who); bought[who + 'Note'] = await npPays(bought[who]); }
     await waitFor(() => ['alpha', 'bravo', 'charlie', 'delta'].every((k) => pools(live(), k).funded === 5000), 20000, 'Tokens credited');
     {
-      const o = orderIn(live(), bought.alpha);
-      const again = signed(callbackFor(o, 'completed', o.plisio.invoiceTotalSum));
-      const r = await request('POST', '/api/payments/webhook/plisio?json=true', { raw: again, headers: { 'content-type': 'application/json' } });
-      eq(r.status, 200, 'a repeated callback is answered');
-      eq(live().finance.providerNotices.filter((n) => n.txid === o.plisio.txnId && n.status === 'completed').length, 1, 'and recognised: recorded once');
+      const again = bought.alphaNote;
+      const r = await request('POST', '/api/payments/webhook/nowpayments', { raw: again.raw, headers: again.headers });
+      eq(r.status, 200, 'a repeated notification is answered');
+      const pid = String(JSON.parse(again.raw).payment_id);
+      eq(live().finance.providerNotices.filter((n) => n.paymentId === pid && n.status === 'finished').length, 1, 'and recognised: recorded once');
+      const forged = await request('POST', '/api/payments/webhook/nowpayments', { raw: again.raw, headers: { 'content-type': 'application/json', 'x-nowpayments-sig': sigOf(JSON.parse(again.raw), 'forged-secret-0123456789abcdef') } });
+      eq(forged.status, 401, 'a forged notification is refused');
+      eq((await request('POST', '/api/payments/webhook/plisio?json=true', { raw: '{}', headers: { 'content-type': 'application/json' } })).status, 404, 'Plisio\'s old notification address is gone');
       const under = await buy('delta');
-      await plisioPays(under, '20.000000');
+      await npPays(under, { paid: '20.00' });
       await new Promise((r2) => setTimeout(r2, 3000));
       const d = live();
       eq([orderIn(d, under).status, pools(d, 'delta').funded], ['created', 5000], 'underpaid: no Tokens');
-      ok(/Underpaid/.test(orderIn(d, under).plisio.review || ''), 'underpaid order flagged for the owner');
+      ok(/Underpaid/.test(orderIn(d, under).nowpayments.payments[0].review || ''), 'underpaid order flagged for the owner');
       eq(sjournal.journal(d).filter((e) => e.idemKey === 'order:' + bought.alpha + ':captured').length, 1, 'credited once');
       eq(cashOf(d, 'alpha').available, 0, 'bought Tokens are not withdrawable Real Money');
     }

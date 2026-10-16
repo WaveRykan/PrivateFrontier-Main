@@ -1,8 +1,9 @@
 'use strict';
 // Finance core review (October 2026), in memory (routes are called in-process with a fake request;
 // no server, no network: every balance reader gets a fake fetch, nothing touches data/db.json):
-//   A. FIN-1 readers: nothing is read unless it is set up; Plisio, USDT (every node, lowest answer,
-//      mainnet only) and Bitcoin (confirmed coins, lower price) readings; errors never show a key.
+//   A. FIN-1 readers: nothing is read unless it is set up; USDT (every node, lowest answer,
+//      mainnet only) and Bitcoin (confirmed coins, lower price) readings of the payout wallets and
+//      NOWPayments' payout wallets, less money owed back to payers; errors never show a key.
 //   B. FIN-1 status: real balances can only lower available business funds, never raise them; an
 //      unverified, failed or stale reading changes nothing; a verified shortfall stops new
 //      obligations (grants, cash entries) but never withdrawals; the owner is alerted once.
@@ -20,14 +21,16 @@ const crypto = require('crypto');
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'fx-finance-ledger-key-0123456789abcdef';
 process.env.PF_QUIET_SECURITY_LOG = '1';
 process.env.TESTPAY_WEBHOOK_SECRET = 'fx-finance-testpay-secret-0123456789';
-const LIVE_KEYS = ['PLISIO_SECRET_KEY', 'PUBLIC_URL', 'PLISIO_PUBLIC', 'PLISIO_OWNER_TEST', 'PLISIO_API_BASE', 'PAYOUTS_MANUAL_USDT', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'PAYOUT_FROM_ADDRESS', 'PAYOUTS_MANUAL_BTC', 'BTC_API_URL', 'BTC_API_URL_2', 'PAYOUT_BTC_FROM_ADDRESSES', 'BTC_PRICE_TEST_BASE', 'BTC_PRICE_SOURCES', 'CF_EDGE_SECRET', 'RESERVE_USDT_ADDRESSES', 'RESERVE_BTC_ADDRESSES'];
+const LIVE_KEYS = ['NOWPAYMENTS_API_KEY', 'NOWPAYMENTS_IPN_SECRET', 'PUBLIC_URL', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_API_BASE', 'NOWPAYMENTS_USDT_ADDRESS', 'NOWPAYMENTS_BTC_ADDRESS', 'PAYOUTS_MANUAL_USDT', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'PAYOUT_FROM_ADDRESS', 'PAYOUTS_MANUAL_BTC', 'BTC_API_URL', 'BTC_API_URL_2', 'PAYOUT_BTC_FROM_ADDRESSES', 'BTC_PRICE_TEST_BASE', 'BTC_PRICE_SOURCES', 'CF_EDGE_SECRET', 'RESERVE_USDT_ADDRESSES', 'RESERVE_BTC_ADDRESSES'];
 for (const k of ['NODE_ENV', 'TOKENBLOX_SANDBOX', 'PRIVATEFRONTIER_URL', ...LIVE_KEYS]) delete process.env[k];
-const PLISIO_KEY = 'fx-finance-plisio-secret-0123456789';
+const NP_KEY = 'fx-finance-nowpayments-key-0123456789';
+const NP_USDT = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
+const NP_BTC = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const PAYOUT_WALLET = '0x52908400098527886E0F7030069857D2E4169EE7';
 const BTC_WALLET = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
 const EDGE_SECRET = 'fx-finance-edge-secret-0123456789';
 // Local stand-ins only (port 9 is never contacted: every reader here gets the fake fetch below).
-const LIVE = { PLISIO_SECRET_KEY: PLISIO_KEY, PUBLIC_URL: 'http://localhost:3000', PLISIO_PUBLIC: '1', PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:9/plisio', PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: 'http://127.0.0.1:9/eth', PAYOUT_FROM_ADDRESS: PAYOUT_WALLET, PAYOUTS_MANUAL_BTC: '1', BTC_API_URL: 'http://127.0.0.1:9/btca', BTC_API_URL_2: 'http://127.0.0.1:9/btcb', PAYOUT_BTC_FROM_ADDRESSES: BTC_WALLET, BTC_PRICE_TEST_BASE: 'http://127.0.0.1:9/price', CF_EDGE_SECRET: EDGE_SECRET };
+const LIVE = { NOWPAYMENTS_API_KEY: NP_KEY, NOWPAYMENTS_IPN_SECRET: 'fx-finance-ipn-secret-0123456789', PUBLIC_URL: 'http://localhost:3000', NOWPAYMENTS_PUBLIC: '1', NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:9/nowpayments', NOWPAYMENTS_USDT_ADDRESS: NP_USDT, NOWPAYMENTS_BTC_ADDRESS: NP_BTC, PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: 'http://127.0.0.1:9/eth', PAYOUT_FROM_ADDRESS: PAYOUT_WALLET, PAYOUTS_MANUAL_BTC: '1', BTC_API_URL: 'http://127.0.0.1:9/btca', BTC_API_URL_2: 'http://127.0.0.1:9/btcb', PAYOUT_BTC_FROM_ADDRESSES: BTC_WALLET, BTC_PRICE_TEST_BASE: 'http://127.0.0.1:9/price', CF_EDGE_SECRET: EDGE_SECRET };
 const goLive = () => Object.assign(process.env, LIVE);
 const goOffline = () => { for (const k of LIVE_KEYS) delete process.env[k]; };
 
@@ -41,7 +44,7 @@ const mfa = require('../lib/mfa');
 const roles = require('../lib/roles');
 const v9 = require('../lib/v9');
 const payments = require('../lib/payments');
-const plisio = require('../lib/plisio');
+const np = require('../lib/nowpayments');
 const usdtCheck = require('../lib/usdtCheck');
 const btcCheck = require('../lib/btcCheck');
 const btcPayout = require('../lib/btcPayout');
@@ -57,7 +60,7 @@ const disputes = require('../lib/disputes');
 const { _test } = v9;
 let holdings = null; try { holdings = require('../lib/holdings'); } catch {}
 const needHoldings = () => { assert.ok(holdings, 'lib/holdings.js exists'); return holdings; };
-// Finance storage "in sync" for the launch checklist (as scripts/plisio-launch-smoke.js does).
+// Finance storage "in sync" for the launch checklist (as scripts/launch-smoke.js does).
 financeStore.status = () => ({ enabled: true, ok: true });
 
 let checks = 0;
@@ -80,9 +83,9 @@ const U = (db, p) => db.users.find((u) => u.id === p.id);
 const usd = (c) => '$' + (c / 100).toFixed(2);
 const post = (db, lines, kind = 'test_setup') => journal.post(db, { kind, idemKey: 'test:' + crypto.randomBytes(6).toString('hex'), refs: {}, lines });
 
-// A production-like world (no sandbox): live Plisio, manual USDT and BTC payouts, the owner with
-// two-step codes, US allows cash play, real money on. `capital` is settled business money at Plisio;
-// `cashOf` gives players released Real Money (also settled at Plisio).
+// A production-like world (no sandbox): live NOWPayments, manual USDT and BTC payouts, the owner with
+// two-step codes, US allows cash play, real money on. `capital` is settled business money (from
+// NOWPayments, in TokenBlox's wallets); `cashOf` gives players released Real Money (also settled).
 function prodWorld({ capital = 100000, cashOf = {} } = {}) {
   goLive();
   const db = store.defaultDb();
@@ -93,8 +96,8 @@ function prodWorld({ capital = 100000, cashOf = {} } = {}) {
   economy.ensureLegacyBaseline(db);
   const o = U(db, OWNER), setup = mfa.beginSetup(o);
   assert.ok(!mfa.confirmSetup(o, mfa.codeAt(setup.secret, mfa.stepAt())).error);
-  post(db, [{ account: 'provider:plisio:settled', currency: 'USD', amount: capital }, { account: 'equity:owner_capital', currency: 'USD', amount: -capital }]);
-  for (const [uid, cents] of Object.entries(cashOf)) post(db, [{ account: 'provider:plisio:settled', currency: 'USD', amount: cents }, { account: 'player:' + uid + ':cash:available', currency: 'USD', amount: -cents }]);
+  post(db, [{ account: 'provider:nowpayments:settled', currency: 'USD', amount: capital }, { account: 'equity:owner_capital', currency: 'USD', amount: -capital }]);
+  for (const [uid, cents] of Object.entries(cashOf)) post(db, [{ account: 'provider:nowpayments:settled', currency: 'USD', amount: cents }, { account: 'player:' + uid + ':cash:available', currency: 'USD', amount: -cents }]);
   for (const p of PLAYERS) {
     const u = U(db, p);
     terms.accept(db, u, 'withdrawals', null); terms.accept(db, u, 'cash', null);
@@ -128,7 +131,7 @@ async function call(mod, db, auth, method, pathname, body = {}) {
 }
 const financeRoutes = require('../lib/financeRoutes');
 
-// A fake network for the balance readers: Plisio, two Ethereum nodes, two Esplora APIs and two BTC
+// A fake network for the balance readers: two Ethereum nodes, two Esplora APIs and two BTC
 // price tickers, all answered here. `calls` lists every request.
 function fakeNet(conf) {
   const calls = [];
@@ -136,12 +139,8 @@ function fakeNet(conf) {
   const fetchImpl = async (url, opts = {}) => {
     calls.push(String(url));
     const u = new URL(url);
-    if (u.pathname.startsWith('/plisio')) {
-      if (conf.plisioDown) throw new Error('connect ECONNREFUSED ' + url);
-      if (u.pathname.endsWith('/currencies/USD')) return reply({ status: 'success', data: [{ cid: 'BTC', price_usd: '60000' }, { cid: 'USDT', price_usd: '1' }] });
-      return reply({ status: 'success', data: { balance: conf.plisio[u.pathname.split('/').pop()] } });
-    }
     if (u.pathname.startsWith('/eth')) {
+      if (conf.ethDown) throw new Error('connect ECONNREFUSED ' + url + ' key=' + NP_KEY);
       const { method, params, id } = JSON.parse(opts.body);
       const node = u.pathname === '/eth2' ? 1 : 0;
       calls.push('eth' + node + ':' + method + ':' + JSON.stringify(params));
@@ -155,10 +154,10 @@ function fakeNet(conf) {
   };
   return { fetchImpl, calls };
 }
-const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
+const reading = (db, minsAgo, usdtCents, btcCents) => {
   const at = iso(minsAgo * MIN);
   const src = (key, v) => (v === null ? { key, ok: false, cents: null, at, error: 'down' } : { key, ok: true, cents: v, at });
-  fa.ensure(db).holdings = { at, sources: [src('plisio', plisioCents), src('usdt_wallets', usdtCents), src('btc_wallets', btcCents)].filter((s) => s.cents !== undefined) };
+  fa.ensure(db).holdings = { at, sources: [src('usdt_wallets', usdtCents), src('btc_wallets', btcCents)].filter((s) => s.cents !== undefined) };
 };
 
 (async () => {
@@ -190,52 +189,52 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     eq(await btcCheck.confirmedSats([BTC_WALLET], { fetchImpl: net.fetchImpl }), 150000, '150,000 confirmed sats');
     ok(net.calls.some((c) => c.includes('/btca/address/' + BTC_WALLET + '/utxo')) && net.calls.some((c) => c.includes('/btcb/address/')), 'both APIs were asked');
   });
-  await step('A4 check(): three sources read, stored once, not again within 10 minutes; owed-back Plisio money not counted', async () => {
+  await step('A4 check(): both wallets read (the payout wallets and NOWPayments\' payout wallets), stored once, not again within 10 minutes; money owed back to payers not counted', async () => {
     goLive();
     const h = needHoldings();
     const db = prodWorld();
-    const conf = { plisio: { BTC: '0.001', USDT: '280.00' }, usdtUnits: [400000000, 400000000], utxos: [{ value: 150000, status: { confirmed: true } }, { value: 50000, status: { confirmed: false } }], coinbase: '60000.00', kraken: '60100.00' };
+    const conf = { usdtUnits: [400000000, 400000000], utxos: [{ value: 150000, status: { confirmed: true } }, { value: 50000, status: { confirmed: false } }], coinbase: '60000.00', kraken: '60100.00' };
     const net = fakeNet(conf);
     btcCheck.setPriceForTests(null);
     const nowMs = Date.now();
+    eq(h.sources(), ['usdt_wallets', 'btc_wallets'], 'Plisio is no longer a source');
     const out = await h.check(() => db, () => {}, { nowMs, fetchImpl: net.fetchImpl });
     const by = Object.fromEntries((out?.sources || []).map((s) => [s.key, s]));
-    eq(Object.keys(by).sort(), ['btc_wallets', 'plisio', 'usdt_wallets'], 'three sources stored');
-    eq([by.plisio.cents, by.usdt_wallets.cents, by.btc_wallets.cents], [34000, 40000, 9000], 'Plisio $340 ($60 BTC + $280 USDT), USDT $400, BTC $90 (150,000 sats at the lower price $60,000)');
+    eq(Object.keys(by).sort(), ['btc_wallets', 'usdt_wallets'], 'two sources stored');
+    ok(net.calls.some((c) => c.includes(NP_USDT.slice(2).toLowerCase())) && net.calls.some((c) => c.includes('/address/' + NP_BTC + '/utxo')), 'NOWPayments\' payout wallets are read too');
+    eq([by.usdt_wallets.cents, by.btc_wallets.cents], [80000, 18000], 'USDT $800 ($400 in each of two wallets), BTC $180 (2 × 150,000 sats at the lower price $60,000)');
     ok(/60000\.00\/BTC/.test(by.btc_wallets.detail) || /\$60000\.00/.test(by.btc_wallets.detail), 'the BTC price used is shown');
     eq(db.finance.holdingsLog.length, 1, 'one log line for the reading');
     const n = net.calls.length;
     await h.check(() => db, () => {}, { nowMs: nowMs + 5 * MIN, fetchImpl: net.fetchImpl });
     eq(net.calls.length, n, 'a second run within 10 minutes makes no request');
-    // Money Plisio holds for payers (lib/plisio.js owedCoin, when it exists) is not TokenBlox's.
-    const had = Object.prototype.hasOwnProperty.call(plisio, 'owedCoin'), before = plisio.owedCoin;
-    plisio.owedCoin = (d, coin) => (coin === 'USDT' ? plisio.units('40') : 0n);
-    try {
-      const again = await h.check(() => db, () => {}, { nowMs: nowMs + 11 * MIN, fetchImpl: net.fetchImpl });
-      eq(again.sources.find((s) => s.key === 'plisio').cents, 30000, 'Plisio reading less $40 owed back to payers');
-      plisio.owedCoin = () => null;
-      const bad = await h.check(() => db, () => {}, { nowMs: nowMs + 22 * MIN, fetchImpl: net.fetchImpl });
-      ok(!bad.sources.find((s) => s.key === 'plisio').ok, 'an unreadable owed amount fails the Plisio reading (never guessed)');
-    } finally { if (had) plisio.owedCoin = before; else delete plisio.owedCoin; }
-    // Plisio down: unverified, and the error never shows the key.
-    conf.plisioDown = true;
+    // Money owed back to NOWPayments payers sits in the wallet but is not TokenBlox's.
+    (db.finance.orders = db.finance.orders || []).push({ id: 'ord_00000000000000f1', userId: ALPHA.id, provider: 'nowpayments', kind: 'tokens', status: 'failed', cryptoCoin: 'USDT', totalCents: 4000, createdAt: iso(DAY), nowpayments: { invoiceId: '4500000001', owedBack: [{ id: 'owe_00000000000000f1', paymentId: '6000000001', coin: 'USDT', amount: '40', kind: 'partial', status: 'open', recordedAt: iso(DAY) }] } });
+    const again = await h.check(() => db, () => {}, { nowMs: nowMs + 11 * MIN, fetchImpl: net.fetchImpl });
+    eq(again.sources.find((s) => s.key === 'usdt_wallets').cents, 76000, 'USDT reading less $40 owed back to payers');
+    // A node down: unverified, and the error never shows the key or the address.
+    conf.ethDown = true;
     const down = await h.check(() => db, () => {}, { nowMs: nowMs + 33 * MIN, fetchImpl: net.fetchImpl });
-    const p = down.sources.find((s) => s.key === 'plisio');
-    ok(!p.ok && p.error && !p.error.includes(PLISIO_KEY) && !/api_key=fx/.test(p.error) && !/127\.0\.0\.1/.test(p.error), 'a failing Plisio gives ok:false without the key or URL: ' + p.error);
+    const p = down.sources.find((s) => s.key === 'usdt_wallets');
+    ok(!p.ok && p.error && !p.error.includes(NP_KEY) && !/127\.0\.0\.1/.test(p.error), 'a failing node gives ok:false without the key or URL: ' + p.error);
     eq(economy.position(db, nowMs + 33 * MIN).verified.state, 'unverified', 'a failed source leaves the state unverified');
     // An invalid optional watch-only address fails its source instead of being skipped.
     process.env.RESERVE_USDT_ADDRESSES = '0x1234';
-    conf.plisioDown = false;
+    conf.ethDown = false;
     const badAddr = await h.check(() => db, () => {}, { nowMs: nowMs + 44 * MIN, fetchImpl: net.fetchImpl });
     delete process.env.RESERVE_USDT_ADDRESSES;
     ok(!badAddr.sources.find((s) => s.key === 'usdt_wallets').ok, 'an invalid RESERVE_USDT_ADDRESSES fails the USDT source');
+    process.env.NOWPAYMENTS_USDT_ADDRESS = '0x1234';
+    const badNp = await h.check(() => db, () => {}, { nowMs: nowMs + 55 * MIN, fetchImpl: net.fetchImpl });
+    process.env.NOWPAYMENTS_USDT_ADDRESS = NP_USDT;
+    ok(!badNp.sources.find((s) => s.key === 'usdt_wallets').ok, 'an invalid NOWPAYMENTS_USDT_ADDRESS fails the USDT source too');
   });
   await step('A5 a Bitcoin payout waiting for confirmation: the Bitcoin reading is unverified, never a shortfall', async () => {
     goLive();
     const h = needHoldings();
     btcCheck.setPriceForTests(null);
-    // The wallet reads low (its change is unconfirmed): Plisio $200 + USDT $300 + BTC $6 is below what is owed.
-    const conf = { plisio: { BTC: '0', USDT: '200.00' }, usdtUnits: [300000000, 300000000], utxos: [{ value: 10000, status: { confirmed: true } }], coinbase: '60000.00', kraken: '60100.00' };
+    // The wallet reads low (its change is unconfirmed): USDT $500 ($250 in each wallet) + BTC $12 is below what is owed.
+    const conf = { usdtUnits: [250000000, 250000000], utxos: [{ value: 10000, status: { confirmed: true } }], coinbase: '60000.00', kraken: '60100.00' };
     const run = async (inFlight) => {
       const db = prodWorld({ capital: 50000, cashOf: { [CHARLIE.id]: 50000 } });
       const f = fa.ensure(db); f.withdrawals = Array.isArray(f.withdrawals) ? f.withdrawals : [];
@@ -245,7 +244,7 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
       return { db, nowMs, btc: out.sources.find((s) => s.key === 'btc_wallets') };
     };
     const plain = await run(false);
-    eq([plain.btc.ok, plain.btc.cents], [true, 600], 'no payout in flight: the BTC reading is used ($6)');
+    eq([plain.btc.ok, plain.btc.cents], [true, 1200], 'no payout in flight: the BTC reading is used ($12)');
     eq(h.status(plain.db, economy.position(plain.db, plain.nowMs), plain.nowMs).state, 'short', 'and the low reading is a shortfall');
     const busy = await run(true);
     ok(!busy.btc.ok && busy.btc.cents === null && /waiting for confirmation/.test(busy.btc.error || ''), 'a manual_btc payout in processing: stored as not read: ' + busy.btc.error);
@@ -255,33 +254,33 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
 
   console.log('B. FIN-1 real balances against the books');
   await step('B1 position(): a reading can only lower available funds', async () => {
-    // Book: $1,000 settled at Plisio, $500 owed (required $600), $40 of a Plisio payment clearing.
+    // Book: $1,000 settled, $500 owed (required $600), $40 of a NOWPayments payment credited, not settled.
     const db = prodWorld({ capital: 50000, cashOf: { [CHARLIE.id]: 50000 } });
-    post(db, [{ account: 'provider:plisio:clearing', currency: 'USD', amount: 4000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -4000 }]);
+    post(db, [{ account: 'provider:nowpayments:clearing', currency: 'USD', amount: 4000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -4000 }]);
     const pos = () => economy.position(db);
     let p = pos();
     eq([p.settled, p.required, p.available, p.verified.state], [100000, 60000, 40000, 'unverified'], 'no reading: $400 available, as before');
-    reading(db, 5, 34000, 50000, 20000); p = pos();
-    eq([p.verified.state, p.verified.cents, p.available], ['verified', 100000, 40000], 'Plisio $340 + USDT $500 + BTC $200 (less $40 clearing) = $1,000: verified, $400');
-    reading(db, 5, 24000, 40000, 0); p = pos();
+    reading(db, 5, 84000, 20000); p = pos();
+    eq([p.verified.state, p.verified.cents, p.available], ['verified', 100000, 40000], 'USDT $840 + BTC $200 (less $40 not settled yet) = $1,000: verified, $400');
+    reading(db, 5, 64000, 0); p = pos();
     eq([p.verified.state, p.verified.cents, p.available, p.verified.notWatched], ['verified', 60000, 0, 40000], 'owner spent $400: verified $600, $0 available, $400 not in watched balances');
     ok(/Not enough available business funds/.test(economy.fundingProblem(db, 1000)), 'fundingProblem refuses $10 (today it said OK)');
-    reading(db, 5, 20000, 40000, 0); p = pos();
-    eq([p.verified.state, p.verified.cents, p.available, p.verified.shortfall], ['short', 56000, 0, 4000], 'Plisio $200 + USDT $400: short by $40');
+    reading(db, 5, 60000, 0); p = pos();
+    eq([p.verified.state, p.verified.cents, p.available, p.verified.shortfall], ['short', 56000, 0, 4000], 'USDT $600, less $40 not settled: short by $40');
     ok(p.healthy === true, 'the book figures (healthy) are unchanged');
-    reading(db, 5, null, 40000, 0); p = pos();
-    eq([p.verified.state, p.verified.cents, p.available], ['unverified', 40000, 40000], 'Plisio failed: partial $400 shown, not used');
-    reading(db, 45, 24000, 40000, 0); p = pos();
+    reading(db, 5, null, 44000); p = pos();
+    eq([p.verified.state, p.verified.cents, p.available], ['unverified', 40000, 40000], 'USDT failed: partial $400 shown, not used');
+    reading(db, 45, 64000, 0); p = pos();
     eq([p.verified.state, p.available], ['unverified', 40000], 'a 45-minute-old reading is stale: book figures');
-    reading(db, 5, 104000, 50000, 0); p = pos();
+    reading(db, 5, 154000, 0); p = pos();
     eq([p.verified.state, p.verified.cents, p.available], ['verified', 150000, 40000], '$1,500 read: never above the books ($400)');
   });
   await step('B2 a verified shortfall stops new obligations, never withdrawals; one alert', async () => {
     const db = prodWorld({ capital: 50000, cashOf: { [CHARLIE.id]: 50000 } });
-    post(db, [{ account: 'provider:plisio:clearing', currency: 'USD', amount: 4000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -4000 }]);
+    post(db, [{ account: 'provider:nowpayments:clearing', currency: 'USD', amount: 4000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -4000 }]);
     ok(fa.realMoneyActive(db), 'real money is on (book reserves healthy)');
     ok(cash.reserveWatch(db) !== undefined && !(db.securityEvents || []).some((e) => /finance_(verified_short|holdings_unverified)/.test(e.type)), 'first observation (unverified) is silent');
-    reading(db, 5, 20000, 40000, 0);
+    reading(db, 5, 60000, 0);
     eq(economy.position(db).verified.state, 'short', 'short');
     eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'Cash-prize matches are paused while TokenBlox checks its balances.', 'new cash stakes are refused');
     eq(cash.withdrawalProblem(db, U(db, CHARLIE), 2000, { req: EDGE }), '', 'a $20 withdrawal is still allowed');
@@ -292,7 +291,7 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     ok(db.notifications.some((n) => n.userId === OWNER.id && n.title === 'Real balances are short'), 'the owner is told');
     cash.reserveWatch(db);
     eq([ev().length, ev()[0]?.count], [1, 1], 'nothing new on the next tick');
-    reading(db, 1, 34000, 50000, 20000);
+    reading(db, 1, 84000, 20000);
     cash.reserveWatch(db);
     ok(db.notifications.some((n) => n.userId === OWNER.id && n.title === 'Balances verified again'), '"verified again" once the reading recovers');
     eq(cash.stakeProblem(db, U(db, ALPHA), 500, { req: EDGE }), 'You need $5.00 of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.', 'stakes are checked as usual again');
@@ -327,9 +326,9 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     assert.ok(fa.setWindDown(db, U(db, OWNER), true, 'Closing the site').ok);
     const levers = [
       ['cash play blocked in every country', () => { db.settings.countries.byCountry.US.cash_match = false; }, () => { db.settings.countries.byCountry.US.cash_match = true; }],
-      ['PLISIO_PUBLIC=0', () => { process.env.PLISIO_PUBLIC = '0'; }, () => { process.env.PLISIO_PUBLIC = '1'; }],
+      ['NOWPAYMENTS_PUBLIC=0', () => { process.env.NOWPAYMENTS_PUBLIC = '0'; }, () => { process.env.NOWPAYMENTS_PUBLIC = '1'; }],
       ['real money switched off', () => { db.settings.finance.realMoneyEnabled = false; }, () => { db.settings.finance.realMoneyEnabled = true; }],
-      ['reserves short', () => { post(db, [{ account: 'expense:test_loss', currency: 'USD', amount: 130000 }, { account: 'provider:plisio:settled', currency: 'USD', amount: -130000 }]); }, () => { post(db, [{ account: 'provider:plisio:settled', currency: 'USD', amount: 130000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -130000 }]); }]
+      ['reserves short', () => { post(db, [{ account: 'expense:test_loss', currency: 'USD', amount: 130000 }, { account: 'provider:nowpayments:settled', currency: 'USD', amount: -130000 }]); }, () => { post(db, [{ account: 'provider:nowpayments:settled', currency: 'USD', amount: 130000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -130000 }]); }]
     ];
     let first = true;
     for (const [i, [label, set, unset]] of levers.entries()) {
@@ -400,13 +399,13 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     ok(card.cards?.length === 1, 'baseline: a gift card is created');
     assert.ok(fa.setStaffBudget(db, owner, admin, 50, 100).ok);
     assert.ok(fa.fundStaffBudget(db, owner, admin, 20, 'Budget for events').ok);
-    ok(plisio.ownerBypass(db, owner), 'baseline: the owner live test may buy');
+    ok(np.ownerBypass(db, owner), 'baseline: the owner live test may buy');
     assert.ok(fa.setWindDown(db, owner, true, 'Closing the site').ok);
     const W = fa.WIND_DOWN;
     ok(!fa.tokenSalesActive(db), 'Token sales are off');
-    ok(/not available yet/.test(payments.createOrder(db, A, { packageId: 'pkg_10', kind: 'tokens', providerName: 'plisio', termsVersion: 't', coin: 'USDT' }).error || ''), 'a Plisio Token order is refused');
-    ok(!plisio.ownerBypass(db, owner), 'the owner live test is off too');
-    const capital = payments.createOrder(db, owner, { kind: 'capital', providerName: 'plisio', termsVersion: 't', amountCents: 10000, coin: 'USDT' });
+    ok(/not available yet/.test(payments.createOrder(db, A, { packageId: 'pkg_10', kind: 'tokens', providerName: 'nowpayments', termsVersion: 't', coin: 'USDT' }).error || ''), 'a crypto Token order is refused');
+    ok(!np.ownerBypass(db, owner), 'the owner live test is off too');
+    const capital = payments.createOrder(db, owner, { kind: 'capital', providerName: 'nowpayments', termsVersion: 't', amountCents: 10000, coin: 'USDT' });
     ok(capital.order && capital.order.kind === 'capital', 'an owner capital deposit can still be created: ' + JSON.stringify(capital.error || ''));
     eq(fa.grant(db, owner, { kind: 'funded_tokens', recipientId: A.id, amount: 5, reason: 'Wind-down test' }).error, W, 'an owner grant is refused');
     eq(fa.grant(db, owner, { kind: 'funded_tokens', recipientId: A.id, amount: 5, reason: 'Wind-down test', reference: 'adjustment:adj_0123abcd', fromAdjustment: 'true' }).error, W, 'a grant form that types an adjustment reference is still refused');
