@@ -100,8 +100,9 @@ function open(db, { testOverride = false } = {}) {
   const s = fa.settings(db);
   if (!fa.realMoneyActive(db)) return { error: 'Real money is not available.' };
   if (s.emergencyPause) return { error: 'Real-money activity is paused.' };
-  if (!reserves(db).healthy) return { error: 'Real-money activity is paused while TokenBlox checks its reserves.' };
-  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  // Players see one plain message; `reason` (reserves / integrity) is for Admin and tests only.
+  if (!reserves(db).healthy) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'reserves' };
+  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'integrity' };
   return { ok: true };
 }
 // Exits (withdrawal requests, payouts). Normal mode: exactly open(). During the wind-down
@@ -113,7 +114,7 @@ function exitOpen(db, { testOverride = false } = {}) {
   if (!fa.windDownOn(db)) return open(db, { testOverride });
   if (testOverride && process.env.NODE_ENV !== 'production') return { ok: true };
   if (fa.settings(db).emergencyPause) return { error: 'Real-money activity is paused.' };
-  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real Money is temporarily unavailable. Your balance is safe; try again later.', reason: 'integrity' };
   if (!require('./sandbox').on() && fa.launchChecklist(db).some((c) => ['payouts', 'storage', 'mfa'].includes(c.key) && !c.ok)) return { error: 'Real money is not available.' };
   return { ok: true };
 }
@@ -152,11 +153,11 @@ function payoutBlocker(db, w) {
 function stakeProblem(db, user, cents, { req = null, testOverride = false, countryChecked = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
   // A complete, fresh reading of real balances below the requirement pauses new stakes (lib/holdings.js).
-  if (!testOverride && require('./economy').position(db).verified.state === 'short') return 'Cash-prize matches are paused while TokenBlox checks its balances.';
+  if (!testOverride && require('./economy').position(db).verified.state === 'short') return 'Cash-prize matches are temporarily unavailable. Your balance is safe; try again later.';
   if (!Number.isSafeInteger(cents) || cents < CASH_MIN_STAKE || cents > CASH_MAX_STAKE) return 'Cash entries are ' + usd(CASH_MIN_STAKE) + ' to ' + usd(CASH_MAX_STAKE) + '.';
   if (!testOverride) { const b = blockers(db, user, 'cash_match', req, { countryChecked }); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
   const have = cashBalances(db, user.id).available + tokenStakeCents(db, user.id);
-  if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.';
+  if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or available Tokens. Pending, legacy and promotional Tokens can’t be used in cash-prize matches.';
   return '';
 }
 
@@ -218,7 +219,7 @@ function settleCash(db, match, winners, nowMs = Date.now()) {
   match.cashPayouts = winners.map((uid, i) => ({ userId: uid, amountCents: parts[i] }));
   match.cashFeeCents = fee;
   if (flagged) flagRisk(db, winners[0], 'cash_match_review', 'Cash match ' + match.id + ' looks unusual: ' + riskScore(db, match).reasons.join(', '));
-  for (const [i, uid] of winners.entries()) notify(db, uid, 'match_result', 'Cash prize', usd(parts[i]) + ' Real Money' + (holdMs > 0 ? ' (on hold until ' + new Date(nowMs + holdMs).toISOString().slice(0, 10) + ')' : '') + '.', '/wallet');
+  for (const [i, uid] of winners.entries()) notify(db, uid, 'match_result', 'Cash prize', usd(parts[i]) + ' Real Money' + (holdMs > 0 ? ' (on hold until ' + new Date(nowMs + holdMs).toISOString().slice(0, 10) + '; it may take longer if it needs a review)' : '') + '.', '/wallet');
   return { ok: true, fee, prize };
 }
 
@@ -471,6 +472,8 @@ function review(db, staff, withdrawalId, decision, reason) {
   // payment hold or a risk signal that came later, or a coin that was switched off). Once a payout
   // is started (processing) only the payout steps apply.
   if (!['requested', 'pending_review', 'on_hold', 'approved'].includes(w.status)) return { error: 'This withdrawal is already ' + w.status + '.' };
+  // The payout signer is signing it right now (lib/autoPayout.js): it is paid or refused within a minute.
+  if (w.autoPayout?.state === 'signing') return { error: 'This withdrawal is being signed for an automatic payout. Wait a minute, then stop or cancel it in Automatic payouts.' };
   // A decision the withdrawal cannot take (for example holding one that is already on hold) is
   // answered, not thrown: nothing changes.
   const steps = { approve: w.status === 'on_hold' ? ['pending_review', 'approved'] : ['approved'], reject: ['rejected'], hold: ['on_hold'] }[decision];
@@ -492,7 +495,7 @@ function review(db, staff, withdrawalId, decision, reason) {
 }
 function cancelWithdrawal(db, user, withdrawalId) {
   const w = fin(db).withdrawals.find((x) => x.id === withdrawalId && x.userId === user.id);
-  if (!w || !['requested', 'pending_review', 'approved'].includes(w.status)) return { error: 'This withdrawal can no longer be cancelled.' };
+  if (!w || !['requested', 'pending_review', 'approved'].includes(w.status) || w.autoPayout?.state === 'signing') return { error: 'This withdrawal can no longer be cancelled.' };
   wMove(w, w.status === 'requested' ? 'canceled' : 'rejected', user.id, 'Cancelled by the player');
   releaseWithdrawal(db, w, 'canceled');
   audit(db, { actorUserId: user.id, action: 'withdrawal_canceled', targetType: 'withdrawal', targetId: w.id, after: { amountCents: w.amountCents, status: w.status } }); // the request had a row too (audit review, October 2026)
@@ -518,9 +521,10 @@ const PAYOUTS = {
     // it twice; nobody else can verify it, so it counts as verified once it passes.
     verifiesInstantly: true,
     // On only with PAYOUTS_MANUAL_USDT and on-chain verification set up (ETH_RPC_URL + PAYOUT_FROM_ADDRESS).
-    enabled: () => /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready(),
-    // TokenBlox's own payout wallet is refused, as for Bitcoin: a transfer to itself would look paid.
-    accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
+    // Also on while automatic payouts pay USDT (lib/autoPayout.js).
+    enabled: () => (/^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready()) || require('./autoPayout').methodOn('eth'),
+    // TokenBlox's own payout wallets are refused, as for Bitcoin: a transfer to itself would look paid.
+    accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
     normalize: (acc) => eth.checksumAddress(acc),
     hint: (acc) => acc.slice(0, 6) + '…' + acc.slice(-4)
   },
@@ -531,8 +535,10 @@ const PAYOUTS = {
     label: 'Bitcoin (BTC)',
     manual: true,
     verifiesInstantly: true,
-    enabled: () => require('./btcCheck').enabled(),
-    accountProblem: (acc) => require('./btc').addressProblem(acc) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),
+    // Also on while automatic payouts pay Bitcoin (lib/autoPayout.js); on a test network (sandbox money)
+    // addresses then belong to that test network.
+    enabled: () => require('./btcCheck').enabled() || require('./autoPayout').methodOn('btc'),
+    accountProblem: (acc) => require('./btc').addressProblem(acc, require('./autoPayout').btcNetwork()) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),
     normalize: (acc) => require('./btc').normalize(acc),
     hint: (acc) => require('./btc').hint(acc)
   },
@@ -601,7 +607,7 @@ function applyPayoutResult(db, w, result, source, { actualFeeCents = null, payou
 // Processing payouts with no answer for 30 minutes become "unknown" (needs reconciliation).
 function markStale(db, nowMs = Date.now()) {
   let changed = false;
-  for (const w of fin(db).withdrawals) if (w.status === 'processing' && !w.manualPayout && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
+  for (const w of fin(db).withdrawals) if (w.status === 'processing' && !w.manualPayout && !w.autoPayout && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
   return changed;
 }
 // Asks the provider about every unknown payout. Never sends money again.
@@ -734,6 +740,7 @@ function startManualPayout(db, actor, withdrawalId) {
   if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
   if (isPayoutWallet(dest.account)) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
   const blocked = payoutBlocker(db, w); if (blocked) return { error: blocked };
+  if (w.autoPayout?.state === 'signing') return { error: 'This withdrawal is being signed for an automatic payout right now.' };
   // One unresolved manual payout at a time: they share the payout wallet and its nonces.
   const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout && x.manualPayout.asset !== 'BTC');
   if (busy) return { error: 'Another manual payout (' + busy.id + ') is not resolved yet. Finish it first: it must be paid on Ethereum or refunded with a proven cancellation.' };
@@ -948,7 +955,7 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
       const found = all.filter((f) => !known.has(String(f.txHash).toLowerCase()));
       if (!found.length) continue;
       w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
-      require('./payments').hold(db, w.userId, 'USDT reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review');
+      require('./payments').hold(db, w.userId, 'USDT reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review', 'a payment on your account needs a check');
       manualAudit(db, null, 'late_transfer_after_refund', w, { found });
       require('./economy').alertOwners(db, 'finance_manual_payout_late_transfer', 'USDT went out after a "not sent" refund', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was refunded, but USDT then reached the player: ' + found.map((f) => f.txHash).join(', ') + '. The player may have been paid twice. Their account is on a payment hold (no withdrawals) until you review it.');
       n++;

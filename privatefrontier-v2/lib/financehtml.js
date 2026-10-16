@@ -39,7 +39,7 @@ function financePage(db, user, session, message = '') {
   const checkRows = checklist.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('');
   const groups = [
     ['Withdrawals', ['withdrawMinCents', 'withdrawFeeFixedCents', 'withdrawFeePercent', 'withdrawMaxCents', 'withdrawPerDayCount', 'withdrawPerDayCents', 'withdrawPerWeekCents', 'withdrawPerMonthCents', 'withdrawMaxPending', 'destinationCooldownMinutes']],
-    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent', 'plisioHeldCapCents']],
+    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent']],
     ['Owner safety', ['delayThresholdCents', 'delayHours', 'mfaWindowMinutes', 'staffGrantMaxCents']]
   ];
   const field = (key) => {
@@ -98,7 +98,7 @@ function financePage(db, user, session, message = '') {
       <form method="post" action="/admin/finance/token-sales" data-confirm="${salesSwitch ? 'Stop Token sales?' : 'Start selling Tokens for real money?'}" class="fin-stack"><input type="hidden" name="tokenSalesEnabled" value="${salesSwitch ? '0' : '1'}"><button class="${salesSwitch ? 'danger' : 'primary'}" type="submit"${lock}${!salesSwitch && !salesReady && !live ? ' disabled title="Every condition must be met first"' : ''}>${salesSwitch ? 'Stop Token sales' : 'Start Token sales'}</button></form>` : ''}
     </div></section>
     ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new Token sales, cash matches, withdrawal requests and payouts, and any new value staff or you fund (grants, staff budgets, gift cards, giveaways, tournament prizes) at once. Nothing is deleted: prizes and gift cards already funded are still paid, and refunds keep working. Tips and other Token moves have their own switches in Admin → Platform (maintenance).</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
-    ${owner ? `<section class="panel" id="wind-down"><div class="panel-head"><div><h3>Wind-down (shutdown mode)</h3><span>Stops everything new: Token purchases and Plisio invoices, paid gift cards, every new match (create, join, Rematch/Double, offers), tournament registration and check-in, grants and staff budgets (balance adjustments still work), new gift cards and giveaways, referral rewards, Shop &amp; VIP, tips and Token requests. Keeps working: withdrawals and payouts (even with real money switched off, a country closed or the reserve short), every refund, matches and tournaments already running, appeals, gift card redemption and the gift card store. Only the emergency pause or a critical integrity issue stops withdrawals.</span></div><span class="pill ${s.windDown ? 'good' : ''}">${s.windDown ? 'On' : 'Off'}</span></div><div class="panel-body"><form method="post" action="/admin/finance/wind-down" class="fin-inline" data-confirm="${s.windDown ? 'End the wind-down and reopen new activity?' : 'Start the wind-down? Nothing new can be bought, staked or funded until it ends.'}" data-confirm-tone="danger"><input type="hidden" name="on" value="${s.windDown ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.windDown ? 'primary' : 'danger'}" type="submit"${lock}>${s.windDown ? 'End wind-down' : 'Start wind-down'}</button></form></div></section>` : ''}
+    ${owner ? `<section class="panel" id="wind-down"><div class="panel-head"><div><h3>Wind-down (shutdown mode)</h3><span>Stops everything new: Token purchases and crypto invoices, paid gift cards, every new match (create, join, Rematch/Double, offers), tournament registration and check-in, grants and staff budgets (balance adjustments still work), new gift cards and giveaways, referral rewards, Shop &amp; VIP, tips and Token requests. Keeps working: withdrawals and payouts (even with real money switched off, a country closed or the reserve short), every refund, matches and tournaments already running, appeals, gift card redemption and the gift card store. Only the emergency pause or a critical integrity issue stops withdrawals.</span></div><span class="pill ${s.windDown ? 'good' : ''}">${s.windDown ? 'On' : 'Off'}</span></div><div class="panel-body"><form method="post" action="/admin/finance/wind-down" class="fin-inline" data-confirm="${s.windDown ? 'End the wind-down and reopen new activity?' : 'Start the wind-down? Nothing new can be bought, staked or funded until it ends.'}" data-confirm-tone="danger"><input type="hidden" name="on" value="${s.windDown ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.windDown ? 'primary' : 'danger'}" type="submit"${lock}>${s.windDown ? 'End wind-down' : 'Start wind-down'}</button></form></div></section>` : ''}
     <section class="panel" id="settings"><div class="panel-head"><div><h3>Financial settings</h3><span>Limits for withdrawals, holds, reserves and owner safety. Saved values apply to new actions.</span></div></div><div class="panel-body">${settingsForm}</div></section>
     ${positionPanel(db, owner, lock)}
     ${sandboxPanel(db, owner, lock)}
@@ -149,7 +149,7 @@ function verifiedBlock(db, p) {
   const pill = v.state === 'verified' ? '<span class="pill good">Verified</span>' : v.state === 'short' ? `<span class="pill">SHORT by ${usd(v.shortfall)} — new obligations paused</span>` : '<span class="pill">UNVERIFIED — using book figures only; nothing unverified is counted</span>';
   return `<h4>Checked against real balances ${pill}</h4>${v.state === 'unverified' ? `<p class="muted">${esc(v.reason || '')}</p>` : ''}
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Source</th><th>State</th><th>USD</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p>${v.cents !== null ? `Verified holdings ${usd(v.cents)}${v.clearing ? ' (after ' + usd(v.clearing) + ' still clearing at Plisio)' : ''}${v.partial ? ' (partial, not used)' : ''} · ` : ''}book settled money ${usd(p.settled)} · required ${usd(p.required)}${v.notWatched ? ' · <b>Not found in watched balances: ' + usd(v.notWatched) + '</b>' : ''}</p>
+    <p>${v.cents !== null ? `Verified holdings ${usd(v.cents)}${v.clearing ? ' (after ' + usd(v.clearing) + ' credited from NOWPayments, not settled yet)' : ''}${v.partial ? ' (partial, not used)' : ''} · ` : ''}book settled money ${usd(p.settled)} · required ${usd(p.required)}${v.notWatched ? ' · <b>Not found in watched balances: ' + usd(v.notWatched) + '</b>' : ''}</p>
     <small class="muted">A reading counts only when every source that is set up was read in the last 30 minutes, and it can only lower available business funds. A shortfall pauses new obligations, never withdrawals. Extra watch-only addresses: RESERVE_USDT_ADDRESSES, RESERVE_BTC_ADDRESSES (server environment).</small>`;
 }
 // Who is owed what: players' claims, business earmarks and anything unattributed, against the
@@ -198,15 +198,15 @@ function historyPanel(db) {
   return `<details class="panel" id="history"><summary class="panel-body"><b>Change history</b> (${ev.length})</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>What changed</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
-// The owner pays business money in through a verified provider: Plisio (BTC or USDT ERC-20) when
-// it is switched on, else the first other connected provider that takes any amount.
+// The owner pays business money in through a verified provider: NOWPayments (a coin with a payout wallet)
+// when it is switched on, else the first other connected provider that takes any amount.
 function capitalForm(db, lock) {
-  const payments = require('./payments'), plisio = require('./plisio');
-  const crypto = plisio.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital');
-  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'plisio' && payments.provider(k));
-  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${plisio.COINS.map((c) => `<option value="plisio:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
+  const payments = require('./payments'), np = require('./nowpayments');
+  const crypto = np.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital') && np.availableCoins().length > 0;
+  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'nowpayments' && payments.provider(k));
+  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${np.availableCoins().map((c) => `<option value="nowpayments:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
   const none = !crypto && !other;
-  return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="${crypto ? 3 : 1}" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a Plisio deposit only once it settles (Plisio settlement below)' : ''}.</small></form>`;
+  return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a NOWPayments deposit only once it settles (NOWPayments below)' : ''}.</small></form>`;
 }
 
 function cashPanels(db, user, owner, mfaFresh) {
@@ -226,13 +226,73 @@ function cashPanels(db, user, owner, mfaFresh) {
       ${stat('RESERVES NEEDED', usd(r.needed), 'owed × reserve % + chargeback reserve')}
       ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
     </section>
-    ${plisioPanel(db, owner, off)}
+    ${nowpaymentsPanel(db, owner, off)}
+    ${plisioHistoryPanel(db, owner, off)}
     ${payoutsPanel(db, owner, off)}
     ${btcPayoutsPanel(db, owner, off)}
+    ${autoPayoutsPanel(db, user, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Automatic payouts (lib/autoPayout.js; mainnet with real money, or a test network in sandbox money mode). Shown once
+// AUTO_PAYOUTS is set or a withdrawal went through it. Withdrawals reach it only after TokenBlox's
+// existing withdrawal rules approved them. STOP needs no code (stopping is always safe); turning on,
+// cancelling and returning a payout are the owner's, with a fresh two-step code (the routes).
+function autoPayoutsPanel(db, user, owner, off) {
+  const ap = require('./autoPayout'), btc = require('./btc');
+  const c = ap.config(), problem = ap.setupProblem(c);
+  const all = (db.finance?.withdrawals || []).filter((w) => w.autoPayout);
+  if (!c.requested && !all.length) return '';
+  const st = ap.settings(db), stat = db.finance?.autoPayoutStatus || {}, h = stat.health || {};
+  const canStop = owner || roles.can(db, user, 'finance_withdrawal_review');
+  const net = ap.NETWORKS[c.network];
+  const tx = (chain, id) => { const ex = net?.[chain]?.explorer; const short = esc(String(id).slice(0, 10) + '…' + String(id).slice(-6)); return ex ? `<a href="${esc(ex + id)}" target="_blank" rel="noopener noreferrer"><code>${short}</code></a>` : `<code>${short}</code>`; };
+  const bal = stat.balances || {};
+  const wallet = (k) => {
+    const b = bal[k]; if (!b) return '<span class="muted">not read yet</span>';
+    if (b.error) return '<span class="muted">could not be read: ' + esc(b.error) + '</span>';
+    const test = c.network === 'mainnet' ? '' : 'test ';
+    return k === 'eth' ? `<code>${esc(shortAddress(b.address))}</code> · ${esc((Number(BigInt(b.usdtUnits) / 10000n) / 100).toFixed(2))} ${test}USDT · ${esc((Number(BigInt(b.wei) / 10n ** 12n) / 1e6).toFixed(4))} ${test}ETH for network fees` : `<code>${esc(shortAddress(b.address))}</code> · ${esc(btc.btcText(b.sats))} ${test}BTC${b.unconfirmedSats ? ' (+' + esc(btc.btcText(b.unconfirmedSats)) + ' unconfirmed)' : ''}`;
+  };
+  const switchText = problem ? 'Not set up: ' + problem : st.tripped ? 'STOPPED BY ITSELF ' + t(st.tripped.at) + ': ' + st.tripped.reason : st.enabled ? 'ON since ' + t(st.enabledAt) : 'OFF' + (st.stopReason ? ' (' + st.stopReason + ', ' + t(st.stoppedAt) + ')' : '');
+  const rows = [
+    ['Network', esc(net ? net.label + (c.network === 'mainnet' ? '' : ' · sandbox money only') : 'not set up')],
+    ['Automatic payouts', esc(switchText)],
+    ['Payout signer', esc(h.ok ? (h.stopped ? 'running, STOPPED (' + (h.stopped.reason || '') + ')' : 'running') + (h.anomalies ? ', ' + h.anomalies + ' anomaly report(s)' : '') + (h.sanctions ? ', sanctions list: ' + h.sanctions : '') : 'not reachable' + (h.error ? ' (' + h.error + ')' : '')) + (stat.healthAt ? ' · checked ' + t(stat.healthAt) : '')],
+    ...(c.eth ? [['USDT payout wallet', wallet('eth')]] : []),
+    ...(c.btc ? [['Bitcoin payout wallet', wallet('btc')]] : []),
+    ['Sanctions list', esc(require('./sanctions').status() ? 'downloaded ' + require('./sanctions').status().fetchedAt + ' (' + require('./sanctions').status().count + ' addresses)' : 'not downloaded yet')]
+  ];
+  const stopForm = canStop ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/stop" data-confirm="Stop automatic payouts now? Nothing new is signed; payouts already sent are still checked." data-confirm-tone="danger"><input name="reason" placeholder="Why (optional)" maxlength="200" aria-label="Why"><button class="danger small" type="submit">STOP automatic payouts</button></form>` : '';
+  const onForm = owner && !problem ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/start" data-confirm="Turn automatic payouts on? Approved USDT and Bitcoin withdrawals are then sent automatically."><input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="primary small" type="submit"${off}>Turn on</button></form>` : '';
+  const owed = (w) => '@' + esc(player(db, w.userId)?.username || '?');
+  // Approved withdrawals the job did not send: an existing rule blocks them (a payment hold, …), the
+  // address is sanctioned or changed, or the signer refused. The owner pays them by hand or rejects.
+  const queued = all.filter((w) => w.status === 'approved' && ['waiting', 'blocked'].includes(w.autoPayout.state));
+  const qRows = queued.map((w) => {
+    const a = w.autoPayout;
+    return `<tr><td>${t(w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.amountCents))}<small>pays ${esc(usd(w.payoutCents))} · ${esc(ap.CHAINS[a.chain]?.label || '')}</small></td><td>${esc(a.state === 'blocked' ? 'not sent automatically' : 'waiting')}${a.why ? '<small>' + esc(a.why) + '</small>' : ''}</td><td><small>${a.state === 'blocked' ? 'Pay it by hand in the payouts panel above, or reject it in Withdrawals.' : 'Sent on its own once this clears.'}</small></td></tr>`;
+  }).join('');
+  const flying = all.filter((w) => ['approved', 'processing'].includes(w.status) && ['signing', 'sent', 'voided', 'reverted'].includes(w.autoPayout.state));
+  const fRows = flying.map((w) => {
+    const a = w.autoPayout, v = a.verification || {};
+    const txs = (a.attempts || []).map((x) => esc(x.kind) + ' ' + tx(a.chain, x.txid)).join('<br>');
+    const cancelForm = owner && a.state === 'sent' && !(a.attempts || []).some((x) => x.kind === 'cancel') ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/${esc(w.id)}/cancel" data-confirm="Cancel this payout on the chain? A transaction using the same ${a.chain === 'eth' ? 'nonce' : 'coins'} is sent back to the payout wallet. If the payout is confirmed first, it stays paid." data-confirm-tone="danger"><input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Why"${off}><button class="danger small" type="submit"${off}>Cancel on chain</button></form>` : '';
+    const returnForm = owner && ['voided', 'reverted'].includes(a.state) ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/${esc(w.id)}/return" data-confirm="Return ${esc(usd(w.amountCents))} to ${owed(w)}? The chain shows this payout can no longer pay." data-confirm-tone="danger"><input name="reason" placeholder="What you checked" minlength="10" maxlength="300" required aria-label="What you checked"${off}><button class="danger small" type="submit"${off}${a.signerState === a.state ? '' : ' disabled title="Waiting for the signer to confirm the outcome"'}>Return money to player</button></form>` : '';
+    const stateText = { signing: 'being signed', sent: a.everBroadcast ? 'sent: ' + (v.reason || 'waiting for confirmations') : 'signed, not broadcast yet' + (a.broadcastError ? ' (' + a.broadcastError + ')' : ''), voided: 'cancelled on chain: nothing paid', reverted: 'failed on chain: nothing paid' }[a.state];
+    return `<tr><td>${t(a.startedAt || w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.payoutCents))}${a.chain === 'btc' && a.sats ? '<small>' + esc(btc.btcText(a.sats)) + ' BTC</small>' : ''}<small>to <code>${esc(shortAddress(a.address || ''))}</code></small></td><td>${esc(stateText || a.state)}${txs ? '<br><small>' + txs + '</small>' : ''}</td><td>${cancelForm}${returnForm}</td></tr>`;
+  }).join('');
+  const done = all.filter((w) => w.autoPayout.state === 'paid' || w.autoPayout.state === 'returned').slice(-8).reverse();
+  const dRows = done.map((w) => `<tr><td>${t(w.autoPayout.paidAt || w.autoPayout.returnedAt || w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.payoutCents))}</td><td>${w.autoPayout.state === 'paid' ? 'paid ' + tx(w.autoPayout.chain, w.autoPayout.txid) + '<small>network fee ' + esc(usd(w.autoPayout.networkFeeCents)) + ' (TokenBlox)</small>' : 'returned to the player'}</td></tr>`).join('');
+  return `<section class="panel" id="auto-payouts"><div class="panel-head"><div><h3>Automatic payouts${c.network === 'mainnet' ? '' : ' <small class="muted">(test network)</small>'}</h3><span>USDT and Bitcoin withdrawals approved under TokenBlox's withdrawal rules are sent by the payout signer, a separate service that holds the payout wallets' keys. This page never sees a key. A payout counts as paid only after the website's own nodes see it confirmed (12 for USDT, 3 for Bitcoin). Manual payouts stay available.</span></div><div>${stopForm}${onForm}</div></div>
+      <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
+      ${qRows ? `<div class="panel-head"><div><h3>Not sent automatically</h3><span>Approved withdrawals the payout job did not send, and why.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${qRows}</tbody></table></div>` : ''}
+      ${fRows ? `<div class="panel-head"><div><h3>Under way</h3><span>Fee bumps happen on their own (same nonce or coins, so only one can be confirmed). A cancellation uses the same nonce or coins to send nothing to the player.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Started</th><th>Player</th><th>Payout</th><th>State</th><th></th></tr></thead><tbody>${fRows}</tbody></table></div>` : ''}
+      ${dRows ? `<div class="panel-head"><div><h3>Recent</h3></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>Payout</th><th>Result</th></tr></thead><tbody>${dRows}</tbody></table></div>` : ''}
+    </section>`;
 }
 
 // Manual USDT payouts (owner decision, October 2026; lib/cash.js startManualPayout and
@@ -334,51 +394,103 @@ function btcPayoutsPanel(db, owner, off) {
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-// Plisio settlement (owner decision: settled once Plisio confirms, within the owner's limit of
-// settled money left at Plisio). Shown only once Plisio is set up or has orders.
-function plisioPanel(db, owner, off) {
-  const plisio = require('./plisio');
-  if (!plisio.configured() && !(db.finance?.orders || []).some((o) => o.provider === 'plisio')) return '';
-  const v = plisio.settlementView(db), h = v.held;
-  // Only the time is markup (made here); every other value, Plisio's figures included, is escaped.
-  const checked = h ? (h.ok ? esc(usd(h.usdCents)) + ' · checked ' + t(h.at) + esc((h.coins || []).map((c) => ' · ' + c.balance + ' ' + c.coin).join('')) : esc('Not read: ' + h.error) + ' (' + t(h.at) + ')') : 'Not checked yet';
+// A transaction id in the coin's own format: Bitcoin 64 hex, Ethereum 0x + 64 hex, Solana a base58
+// signature (the server checks it exactly); any other coin (a wrong-asset deposit) letters and digits.
+const SOLANA_COINS = ['SOL', 'USDC_SOL', 'USDT_SOL'];
+const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : SOLANA_COINS.includes(c) ? '[1-9A-HJ-NP-Za-km-z]{64,90}' : '[0-9A-Za-z]{32,128}';
+// NOWPayments: payments waiting to settle (proof of the payout to TokenBlox's wallet), refunds the
+// owner made by hand, money owed back to payers, and lost notifications. Shown once NOWPayments is
+// set up or has orders. Every action is the owner's, with a fresh two-step code (the routes).
+function nowpaymentsPanel(db, owner, off) {
+  const np = require('./nowpayments');
+  if (!np.configured() && !(db.finance?.orders || []).some((o) => o.provider === 'nowpayments')) return '';
+  const v = np.view(db);
+  const proof = (id) => v.proofReady[id] ? 'checked on the blockchain' : 'not set up: you confirm by hand';
+  // Per coin: the server variable it reads and the public address (never a key). A coin without a
+  // valid wallet is not offered to buyers.
+  const wallet = (r) => `<b>${esc(r.label)}</b> · ${esc(r.network)}: ${r.address ? `<code>${esc(r.address)}</code> <small class="muted">(${esc(r.variable)})</small>` : `<span class="muted">${esc(r.problem)}, not offered</span>`}`;
   const rows = [
-    ['Limit (Holds and reserves → "Plisio: most settled money left at Plisio")', esc(v.capCents ? usd(v.capCents) : 'Not set: no Plisio payment settles')],
-    ['At Plisio now (Plisio\'s balances at its USD price)', checked],
-    ['Settled money counted at Plisio', esc(v.countedCents === null ? '—' : usd(v.countedCents))],
-    ['Confirmed payments waiting to settle', esc(v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None')],
-    ['Owed back to payers (open; not counted as part of Plisio\'s balance)', esc(v.owedTotals.length ? v.owedTotals.join(' · ') : 'None')],
-    ['Plisio money settled in the books (at Plisio or withdrawn)', esc(usd(v.settledBookedCents))]
+    ['Payout wallets', np.walletReport().map(wallet).join('<br>')],
+    ['Settlement proof', esc(np.COINS.map((k) => k.label + ': ' + proof(k.id)).join(' · '))],
+    ['Held for your decision', esc(v.held.length ? String(v.held.length) : 'None')],
+    ['Credited, waiting to settle', esc(v.waiting.length ? v.waiting.length + ' (' + usd(v.waiting.reduce((s2, r) => s2 + Number(r.order.totalCents || r.order.priceCents), 0)) + ')' : 'None')],
+    ['Owed back to payers (open)', esc(v.owedTotals.length ? v.owedTotals.join(' · ') : 'None')],
+    ['In the books', esc('settled ' + usd(v.settledBookedCents) + ' · clearing ' + usd(v.clearingBookedCents))]
   ];
-  const form = (o, action, label, tone, extra = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}">${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
-  const feeField = `<input type="number" name="fee" min="0" step="0.01" placeholder="TokenBlox's fee ($)" required aria-label="TokenBlox's part of Plisio's fee in dollars"${off}>`;
-  const STOP = { fee: 'Fee unknown: record Plisio\'s fee to settle', review: 'Under review', blocked: 'Set aside' };
+  const form = (o, action, label, tone, extra = '', confirm = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/nowpayments/orders/${esc(o.id)}/${action}"${confirm ? ` data-confirm="${esc(confirm)}"` : ''}>${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
+  const STOP = { fee: 'Unclear whether the full price arrived: record it', blocked: 'Set aside', payout: 'Waiting for NOWPayments\' payout transaction', manual: 'Confirm by hand that it reached the wallet' };
   const state = (o) => {
     if (o.status !== 'captured') return o.status === 'refunded' ? 'Refunded' : 'Settled (' + o.status + ')';
-    const st = v.stopped.find((x) => x.order === o);
-    if (st) return STOP[st.why] + (st.why === 'blocked' ? ': ' + o.plisio.settleBlocked.reason : st.why === 'review' ? ': ' + o.plisio.review : '');
-    return v.shortfallOrderId === o.id ? 'Waiting: Plisio\'s balance no longer holds it (refunded or withdrawn?)' : 'Waiting to settle';
+    const w = v.waiting.find((r) => r.order === o)?.why;
+    if (w) return STOP[w] + (w === 'blocked' ? ': ' + o.nowpayments.settleBlocked.reason : '');
+    return 'Settling' + (o.nowpayments.proof ? ': ' + o.nowpayments.proof.reason : '');
   };
   const actions = (o) => {
-    const st = v.stopped.find((x) => x.order === o)?.why;
+    const w = v.waiting.find((r) => r.order === o)?.why;
     const out = [];
-    if (st === 'fee') out.push(form(o, 'fee', 'Record fee', 'secondary', feeField));
-    if (st === 'blocked' || st === 'review') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
-    if (o.status === 'captured' && !st && v.shortfallOrderId === o.id && !o.plisio.withdrawnConfirmed) out.push(form(o, 'withdrawn', 'I withdrew it: settle', 'secondary'));
-    out.push(form(o, 'refund', 'Record refund made in Plisio', 'danger'));
+    if (w === 'fee') out.push(form(o, 'fee', 'Record shortfall', 'secondary', `<input type="number" name="fee" min="0" step="0.01" placeholder="Not received ($)" required aria-label="How much of the price did not arrive, in dollars"${off}>`));
+    if (w === 'blocked') out.push(form(o, 'allow', 'Check again', 'secondary'));
+    if (o.status === 'captured' && (w === 'manual' || w === 'blocked' || w === 'payout')) out.push(form(o, 'received', 'It reached the wallet: settle', 'secondary', `<input name="txid" placeholder="Payout transaction" pattern="${txPattern(o.cryptoCoin)}" required aria-label="Payout transaction"${off}>`, 'Confirm that this payment reached TokenBlox\'s wallet?'));
+    out.push(form(o, 'refund', 'Record refund made by hand', 'danger', '', 'Record that you refunded order ' + o.id + ' in full? Its Tokens are taken back.'));
     return out.join('');
   };
   const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
-  // Money owed back to payers: never credited; the owner returns it by hand and records it here.
-  const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : '(0x)?[0-9a-fA-F]{64}';
-  const returnedForm = (r) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(r.order.id)}/returned" data-confirm="Record that you returned ${esc(r.owed.amount + ' ' + r.owed.coin)} to the payer of order ${esc(r.order.id)}?"><input type="hidden" name="owed" value="${esc(r.owed.id)}"><input name="txid" placeholder="Return transaction" pattern="${txPattern(r.owed.coin)}" required aria-label="Return transaction id"${off}><input name="reason" placeholder="What you returned, to which address" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Record returned</button></form>` : '';
-  const owedState = (x) => x.status === 'returned' ? 'Returned · ' + x.returned.txid.slice(0, 12) + '…' : x.status === 'applied' ? 'Used for the order' : 'Open';
-  const owedRows = [...v.owedOpen, ...v.owedDone].map((r) => `<tr><td>${esc(r.order.id)}</td><td>@${esc(player(db, r.order.userId)?.username || '?')}</td><td>${esc(r.owed.amount + ' ' + r.owed.coin)}</td><td>${esc((plisio.OWED_KINDS[r.owed.kind] || r.owed.kind) + ' · invoice ' + r.owed.txnId)}</td><td>${t(r.owed.recordedAt)}</td><td>${esc(owedState(r.owed))}</td><td>${r.owed.status === 'open' ? returnedForm(r) : ''}</td></tr>`).join('');
-  return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit and Plisio's balance still holds it. Withdraw at most the settled money counted at Plisio; waiting payments then settle oldest first. If you refund a payment in Plisio, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
+  const lastStatus = (o) => { const p = np.paymentsOf(o); return p.length ? p.map((x) => x.id + ' ' + (x.status || 'seen')).join(', ') : 'no payment seen yet'; };
+  const addForm = (o) => form(o, 'payment', 'Check this payment id', 'secondary', `<input name="paymentId" placeholder="Payment id" pattern="[0-9]{1,20}" required aria-label="NOWPayments payment id"${off}>`);
+  const openRows = v.open.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(lastStatus(o))}</td><td>${addForm(o)}</td></tr>`).join('');
+  const returnedForm = (r) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/nowpayments/orders/${esc(r.order.id)}/returned" data-confirm="Record that you returned ${esc(r.owed.amount + ' ' + r.owed.coin)} to the payer of order ${esc(r.order.id)}?"><input type="hidden" name="owed" value="${esc(r.owed.id)}"><input name="txid" placeholder="Return transaction" pattern="${txPattern(r.owed.coin)}" required aria-label="Return transaction id"${off}><input name="reason" placeholder="What you returned, to which address" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Record returned</button></form>` : '';
+  const HELD = { shortfall: 'Less than the price arrived', unverified: 'Figures could not be verified', fees: 'Fees not paid on top' };
+  const heldRows = v.held.map(({ order: o, hold: h }) => {
+    const f = h.fee || {}, why = h.why || 'shortfall';
+    // Each held payment is decided on its own (an order can have several). Refusing needs the
+    // amount that arrived: NOWPayments' figure when it reported a valid one, else the owner's.
+    const pidField = `<input type="hidden" name="paymentId" value="${esc(h.paymentId)}">`;
+    const reported = np.units(h.api?.actually_paid);
+    const amountField = reported !== null && reported > 0n ? '' : `<input name="amount" placeholder="Amount that arrived (${esc(o.cryptoCoin || 'coin')})" pattern="[0-9]+(\\.[0-9]{1,18})?" required aria-label="Amount that arrived, in the coin"${off}>`;
+    const amounts = why === 'unverified' ? (f.reason || 'NOWPayments\' figures are missing or do not add up') : 'Paid ' + f.asked + ', forwarded ' + f.forwarded + ', price ' + f.price + (f.shortfallCents ? ' (short ' + f.shortfall + ', about ' + usd(f.shortfallCents) + ')' : '');
+    const a = h.approval;
+    const state = a?.status === 'requested' ? 'Credit requested ' + t(a.at) + ': NOWPayments is asked again before anything is added' : a?.status === 'refused' ? 'Credit not applied after the recheck: ' + esc(a.result || '') : '';
+    const unknown = amountField ? '<br><small class="muted">NOWPayments did not report a valid amount that arrived: refusing needs the amount you found in NOWPayments or the wallet. Until then the payment stays held.</small>' : '';
+    return `<tr><td>${esc(o.id)}</td><td>${esc(h.paymentId)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)) + ' · ' + (o.cryptoCoin || ''))}</td><td>${esc(HELD[why] || why)}</td><td>${esc(amounts)}${state ? `<br><small class="muted">${state}</small>` : ''}${unknown}</td><td>${t(h.at)}</td><td>${a?.status === 'requested' ? '' : form(o, 'hold-credit', 'Credit (rechecked with NOWPayments first)', 'secondary', pidField, 'Request the credit for payment ' + h.paymentId + '? NOWPayments is asked again; the Tokens are added only if the payment is still finished and unchanged. Any difference is booked as a provider fee.')}${form(o, 'hold-refuse', 'Refuse (owe it back)', 'danger', pidField + amountField, 'Refuse payment ' + h.paymentId + '? No Tokens are added for it and what arrived is owed back to the payer.')}</td></tr>`;
+  }).join('');
+  const owedState = (x) => x.status === 'returned' ? 'Returned · ' + x.returned.txid.slice(0, 12) + '…' : x.status === 'applied' ? 'Not owed: the payment completed and was credited' : x.status === 'replaced' ? 'Replaced by a later amount for the same payment' : 'Open';
+  const owedRows = [...v.owedOpen, ...v.owedDone].map((r) => `<tr><td>${esc(r.order.id)}</td><td>@${esc(player(db, r.order.userId)?.username || '?')}</td><td>${esc(r.owed.amount + ' ' + r.owed.coin)}</td><td>${esc((np.OWED_KINDS[r.owed.kind] || r.owed.kind) + ' · payment ' + r.owed.paymentId)}</td><td>${t(r.owed.recordedAt)}</td><td>${esc(owedState(r.owed))}</td><td>${r.owed.status === 'open' ? returnedForm(r) : ''}</td></tr>`).join('');
+  return `<section class="panel" id="nowpayments"><div class="panel-head"><div><h3>NOWPayments</h3><span>Buyers pay every fee (NOWPayments' service fee and the network fees, on top of the price). A payment is credited once NOWPayments' API confirms it finished with the full amount, and it settles once its payout to TokenBlox's wallet is checked on the blockchain (or you confirm it by hand). If less than the price arrives, the figures cannot be verified or the fees were not paid on top, nothing is credited: the payment is held for your decision (strict policy, no tolerance). NOWPayments never holds money here (custody is off). If you refund a payment by hand from the wallet, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
       <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
       ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}
-      ${owedRows ? `<div class="panel-head" id="plisio-owed"><div><h3>Owed back to payers</h3><span>Crypto Plisio received that was not added as Tokens (more than the invoice, short, late, paid twice or to another invoice). It is never credited. Check it in Plisio, return it by hand to an address the payer gives Support, then record the return here. Open amounts are not counted as part of Plisio's balance.</span></div></div>
+      ${heldRows ? `<div class="panel-head" id="nowpayments-held"><div><h3>Held for your decision</h3><span>Strict policy: nothing is credited when less than the price arrived, when NOWPayments' figures cannot be verified, or when the fees were not paid on top. The buyer only sees that the payment is being reviewed. Credit asks NOWPayments again and adds the Tokens only if the payment is still finished with the same figures (any difference is booked as a provider fee); refuse records what arrived as owed back.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Payment</th><th>Player</th><th>Order total</th><th>Why</th><th>Amounts</th><th>Held</th><th></th></tr></thead><tbody>${heldRows}</tbody></table></div>` : ''}
+      ${openRows ? `<div class="panel-head" id="nowpayments-open"><div><h3>Waiting for payment</h3><span>If a buyer says they paid but no payment shows here, find the payment id in the NOWPayments dashboard (or resend its notification there) and enter it: NOWPayments' answer must still name this order, price and coin.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>Payments</th><th></th></tr></thead><tbody>${openRows}</tbody></table></div>` : ''}
+      ${owedRows ? `<div class="panel-head" id="nowpayments-owed"><div><h3>Owed back to payers</h3><span>Crypto that reached the wallet but was not added as Tokens (more than the price, short, late, paid twice or a repeated deposit). It is never credited. Return it by hand to an address the payer gives Support, then record the return here.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Player</th><th>Amount</th><th>Why</th><th>Recorded</th><th>State</th><th></th></tr></thead><tbody>${owedRows}</tbody></table></div>` : ''}</section>`;
+}
+
+// Plisio history (Plisio was removed, October 2026): what was still open from Plisio, and the
+// owner's bookkeeping for it. Nothing here talks to Plisio. Shown only while something is open.
+function plisioHistoryPanel(db, owner, off) {
+  const ph = require('./plisioHistory');
+  const v = ph.view(db);
+  if (!v.count) return '';
+  const open = v.unsettled.length || v.owedOpen.length;
+  const form = (o, action, label, tone, extra = '', confirm = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}"${confirm ? ` data-confirm="${esc(confirm)}"` : ''}>${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
+  const actions = (o) => {
+    const out = [];
+    if (o.status === 'captured' && !o.settledAt) {
+      if (o.plisio.fee?.status !== 'ok') out.push(form(o, 'fee', 'Record fee', 'secondary', `<input type="number" name="fee" min="0" step="0.01" placeholder="TokenBlox's fee ($)" required aria-label="TokenBlox's part of Plisio's fee in dollars"${off}>`));
+      else out.push(form(o, 'settle', 'I withdrew it to the wallet: settle', 'secondary', '', 'Settle order ' + o.id + '? Only once its money left Plisio for TokenBlox\'s wallet.'));
+    }
+    out.push(form(o, 'refund', 'Record refund made by hand', 'danger', '', 'Record that you refunded order ' + o.id + ' in full? Its Tokens are taken back.'));
+    return out.join('');
+  };
+  const state = (o) => o.status === 'captured' ? (o.plisio.fee?.status === 'ok' ? 'Confirmed, not settled' : 'Confirmed, fee unknown') : o.status === 'refunded' ? 'Refunded' : 'Settled (' + o.status + ')';
+  const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
+  const returnedForm = (r) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(r.order.id)}/returned" data-confirm="Record that you returned ${esc(r.owed.amount + ' ' + r.owed.coin)} to the payer of order ${esc(r.order.id)}?"><input type="hidden" name="owed" value="${esc(r.owed.id)}"><input name="txid" placeholder="Return transaction" pattern="${txPattern(r.owed.coin)}" required aria-label="Return transaction id"${off}><input name="reason" placeholder="What you returned, to which address" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Record returned</button></form>` : '';
+  const owedRows = [...v.owedOpen, ...v.owedDone].map((r) => `<tr><td>${esc(r.order.id)}</td><td>@${esc(player(db, r.order.userId)?.username || '?')}</td><td>${esc(r.owed.amount + ' ' + r.owed.coin)}</td><td>${esc(ph.OWED_KINDS[r.owed.kind] || r.owed.kind)}</td><td>${t(r.owed.recordedAt)}</td><td>${esc(r.owed.status === 'returned' ? 'Returned · ' + r.owed.returned.txid.slice(0, 12) + '…' : r.owed.status === 'applied' ? 'Used for the order' : 'Open')}</td><td>${r.owed.status === 'open' ? returnedForm(r) : ''}</td></tr>`).join('');
+  return `<details class="panel" id="plisio-history"${open ? ' open' : ''}><summary class="panel-body"><b>Plisio history</b> (Plisio was removed: ${v.count} earlier order(s); ${v.unsettled.length} confirmed but not settled, ${v.owedOpen.length} amount(s) owed back, ${v.unpaid.length} unpaid)</summary>
+      <div class="panel-body"><p class="muted">Nothing here talks to Plisio. Withdraw what is left in your Plisio account to a TokenBlox wallet, then settle each confirmed payment here; record refunds and returned money as you make them. In the books: ${esc(usd(v.clearingCents))} clearing, ${esc(usd(v.settledCents))} settled at Plisio or withdrawn.</p></div>
+      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}
+      ${owedRows ? `<div class="table-wrap" id="plisio-owed"><table class="sec-table"><thead><tr><th>Order</th><th>Player</th><th>Amount</th><th>Why</th><th>Recorded</th><th>State</th><th></th></tr></thead><tbody>${owedRows}</tbody></table></div>` : ''}</details>`;
 }
 
 // Open payment holds (all, or one player's) with what each still protects. The owner lifts one
@@ -445,23 +557,25 @@ function sandboxPanel(db, owner, lock) {
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Payout</th><th>Status</th><th>Provider answer</th></tr></thead><tbody>${payoutRows}</tbody></table></div></div></section>`;
 }
 
-// Payment providers: what is configured (never the credentials themselves) and the callback
-// address to give Plisio, the only payment provider. Xsolla and PayDo were removed (October 2026);
-// orders they made before are listed here read-only, for the books.
+// Payment providers: what is configured (never the credentials themselves) and the notification
+// address to give NOWPayments, the only payment provider. Xsolla, PayDo and Plisio were removed
+// (October 2026); orders they made before are listed here read-only, for the books.
 function providersPanel(db, owner, lock) {
-  const plisio = require('./plisio');
+  const np = require('./nowpayments');
   const site = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '') || '<PUBLIC_URL>';
-  const NAME = { xsolla: 'Xsolla', paydo: 'PayDo' };
+  const NAME = { xsolla: 'Xsolla', paydo: 'PayDo', plisio: 'Plisio' };
   const retired = Object.keys(NAME).map((p) => {
     const old = (db.finance?.orders || []).filter((o) => o.provider === p);
     if (!old.length) return '';
     const byStatus = old.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
     const unsettled = old.filter((o) => o.status === 'captured');
-    return `<p class="muted">${NAME[p]} is no longer a payment provider: nothing can be bought or confirmed through it. ${old.length} earlier ${NAME[p]} order(s) are kept as they were for the books (${Object.entries(byStatus).map(([k, n]) => esc(k) + ' ' + n).join(', ')})${unsettled.length ? '; ' + unsettled.length + ' captured payment(s), ' + usd(unsettled.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0)) + ', were never settled and stay as clearing money' : ''}.</p>`;
+    const still = p === 'plisio' ? ' (settle or refund them in Plisio history above)' : ' and stay as clearing money';
+    return `<p class="muted">${NAME[p]} is no longer a payment provider: nothing can be bought or confirmed through it. ${old.length} earlier ${NAME[p]} order(s) are kept as they were for the books (${Object.entries(byStatus).map(([k, n]) => esc(k) + ' ' + n).join(', ')})${unsettled.length ? '; ' + unsettled.length + ' captured payment(s), ' + usd(unsettled.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0)) + ', were never settled' + still : ''}.</p>`;
   }).join('');
+  const wallets = np.walletProblem();
   return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Provider</th><th>Status</th></tr></thead><tbody>
-      <tr><td>Plisio (crypto: BTC, USDT ERC-20)</td><td>${plisio.live() ? 'live for players' : plisio.enabled() ? 'owner live test only' : plisio.configured() ? 'configured, not switched on (PLISIO_PUBLIC)' : 'not configured'} · callbacks <code>${esc(site)}/api/payments/webhook/plisio?json=true</code></td></tr>
+      <tr><td>NOWPayments (crypto: ${esc(np.availableCoins().map((k) => k.label).join(', ') || 'no coin has a payout wallet')})</td><td>${np.live() ? 'live for players' : np.enabled() ? 'owner live test only' : np.configured() ? 'configured, not switched on (NOWPAYMENTS_PUBLIC)' : 'not configured (NOWPAYMENTS_API_KEY, NOWPAYMENTS_IPN_SECRET, PUBLIC_URL)'} · notifications (IPN callback URL) <code>${esc(site)}/api/payments/webhook/nowpayments</code>${wallets ? ' · ' + esc(wallets) : ''}</td></tr>
       <tr><td>Card and other methods</td><td>Soon (no card provider is connected)</td></tr>
     </tbody></table></div>
     ${retired}
@@ -507,4 +621,4 @@ function mfaRecoveryPage(user, codes, doneHref = '/admin/finance') {
     <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="${esc(doneHref)}">Done</a></div></section></main>` });
 }
 
-module.exports = { paymentHoldsTable, financePage, mfaSetupPage, mfaRecoveryPage, twoStepPage };
+module.exports = { paymentHoldsTable, nowpaymentsPanel, financePage, mfaSetupPage, mfaRecoveryPage, twoStepPage };

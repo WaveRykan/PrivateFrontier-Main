@@ -18,12 +18,19 @@ function base58Decode(s) {
   const lead = s.match(/^1*/)[0].length;
   return Buffer.concat([Buffer.alloc(lead), n ? Buffer.from(hex, 'hex') : Buffer.alloc(0)]);
 }
-function base58Problem(a) {
+// Networks. Only mainnet is used for real payouts; testnet and regtest exist for the automatic
+// payouts on a test network (lib/autoPayout.js, sandbox money only).
+const NETS = {
+  mainnet: { hrp: 'bc', p2pkh: 0x00, p2sh: 0x05, name: 'Bitcoin mainnet' },
+  testnet: { hrp: 'tb', p2pkh: 0x6f, p2sh: 0xc4, name: 'Bitcoin testnet' },
+  regtest: { hrp: 'bcrt', p2pkh: 0x6f, p2sh: 0xc4, name: 'Bitcoin regtest' }
+};
+function base58Problem(a, net = NETS.mainnet) {
   const raw = base58Decode(a);
   if (!raw || raw.length !== 25) return 'not a valid Bitcoin address';
   const body = raw.subarray(0, 21), sum = raw.subarray(21);
   if (!sha256(sha256(body)).subarray(0, 4).equals(sum)) return 'the address checksum is wrong (a typo?)';
-  if (![0x00, 0x05].includes(raw[0])) return 'this is not a Bitcoin mainnet address';
+  if (![net.p2pkh, net.p2sh].includes(raw[0])) return 'this is not a ' + net.name + ' address';
   return '';
 }
 
@@ -42,14 +49,14 @@ function convertBits(data, from, to) {
   return out;
 }
 const BECH32 = 1, BECH32M = 0x2bc830a3;
-function segwitProblem(a) {
+function segwitProblem(a, net = NETS.mainnet) {
   if (a !== a.toLowerCase() && a !== a.toUpperCase()) return 'mixes capital and small letters';
   const s = a.toLowerCase(), pos = s.lastIndexOf('1');
-  if (s.slice(0, pos) !== 'bc') return 'this is not a Bitcoin mainnet address';
+  if (s.slice(0, pos) !== net.hrp) return 'this is not a ' + net.name + ' address';
   if (s.length < 14 || s.length > 90) return 'not a valid Bitcoin address';
   const data = [...s.slice(pos + 1)].map((c) => CHARSET.indexOf(c));
   if (data.some((d) => d < 0) || data.length < 7) return 'not a valid Bitcoin address';
-  const check = polymod(hrpExpand('bc').concat(data));
+  const check = polymod(hrpExpand(net.hrp).concat(data));
   const version = data[0], program = convertBits(data.slice(1, -6), 5, 8);
   if (!program) return 'not a valid Bitcoin address';
   if (version === 0) {
@@ -64,16 +71,25 @@ function segwitProblem(a) {
   }
   return 'this kind of Bitcoin address is not supported yet; use an address starting with bc1q, bc1p, 1 or 3';
 }
-// '' for a valid Bitcoin mainnet address, otherwise the reason (for the player).
-function addressProblem(address) {
+// '' for a valid Bitcoin mainnet address, otherwise the reason (for the player). `network` other
+// than mainnet is only passed by automatic payouts on a test network.
+function addressProblem(address, network = 'mainnet') {
   const a = String(address || '').trim();
   if (!a) return 'Enter a Bitcoin address.';
+  if (network !== 'mainnet') {
+    const net = NETS[network];
+    if (!net) return 'Bitcoin payouts are not set up for this network.';
+    if (/^bc1/i.test(a) || /^[13][1-9A-HJ-NP-Za-km-z]{24,34}$/.test(a)) return 'That is a Bitcoin mainnet address. This test setup pays test coins only: use a ' + net.name + ' address.';
+    const bech = new RegExp('^' + net.hrp + '1', 'i');
+    const why = bech.test(a) ? segwitProblem(a, net) : /^[mn2][1-9A-HJ-NP-Za-km-z]{24,34}$/.test(a) ? base58Problem(a, net) : 'not a ' + net.name + ' address';
+    return why ? 'That Bitcoin address cannot be used: ' + why + '.' : '';
+  }
   if (/^(tb1|bcrt1|[mn2])/i.test(a) && !/^bc1/i.test(a)) return 'That is a Bitcoin testnet address. Use a Bitcoin mainnet address (it starts with bc1, 1 or 3).';
   const why = /^bc1/i.test(a) ? segwitProblem(a) : /^[13][1-9A-HJ-NP-Za-km-z]{24,34}$/.test(a) ? base58Problem(a) : 'not a Bitcoin address';
   return why ? 'That Bitcoin address cannot be used: ' + why + '. Withdrawals are paid on the Bitcoin network only.' : '';
 }
 // The form block explorers and the APIs use: bech32 in small letters, Base58 as typed.
-const normalize = (address) => { const a = String(address || '').trim(); return /^bc1/i.test(a) ? a.toLowerCase() : a; };
+const normalize = (address) => { const a = String(address || '').trim(); return /^(bc|tb|bcrt)1/i.test(a) ? a.toLowerCase() : a; };
 const hint = (a) => a.slice(0, 6) + '…' + a.slice(-4);
 
 // ---------------- amounts ----------------
@@ -91,4 +107,4 @@ function centsFor(sats, usdPerBtcCents) {
 }
 const btcText = (sats) => { if (!Number.isFinite(Number(sats))) return '—'; const s = BigInt(Math.round(Number(sats))); return (s / SATS_PER_BTC).toString() + '.' + (s % SATS_PER_BTC).toString().padStart(8, '0'); };
 
-module.exports = { addressProblem, normalize, hint, satsFor, centsFor, btcText };
+module.exports = { NETS, addressProblem, normalize, hint, satsFor, centsFor, btcText };

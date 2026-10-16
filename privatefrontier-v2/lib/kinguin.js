@@ -208,7 +208,7 @@ function buy(db, user, card, { requestKey = null, req = null, nowMs = Date.now()
   if (recentOrders(db, (o) => o.userId === user.id, nowMs).length >= set.limitPerPlayer) return { error: 'You reached the limit of ' + set.limitPerPlayer + ' supplier gift card' + (set.limitPerPlayer === 1 ? '' : 's') + ' per 24 hours. Try again later.' };
   if (k.limitPerProduct && recentOrders(db, (o) => o.cardId === card.id, nowMs).length >= k.limitPerProduct) return { error: card.name + ' sold out for today. Try again tomorrow.' };
   if (!require('./giftshop').encryptCode('x')) return { error: 'The gift card store is not ready. Please contact support.' };
-  if (gs().unlockedBalance(db, user.id) < card.priceCents) return { error: 'You need ' + money(card.priceCents) + ' unlocked to buy this. Tokens still clearing and legacy Tokens cannot buy gift cards.' };
+  if (gs().unlockedBalance(db, user.id) < card.priceCents) return { error: 'You need ' + money(card.priceCents) + ' of available Tokens to buy this. Pending and legacy Tokens can\'t buy gift cards.' };
   let order = null;
   const r = require('./economy').sell(db, user, {
     sku: 'giftcard:' + card.id, name: card.name, priceCents: card.priceCents, category: 'giftcards', requestKey,

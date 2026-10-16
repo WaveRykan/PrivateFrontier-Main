@@ -107,6 +107,7 @@ function start(db, actor, withdrawalId, nowMs = Date.now()) {
   if (btcCheck.fromAddresses().includes(btc.normalize(dest.account))) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
   if (!w.btc) return { error: 'This withdrawal has no Bitcoin amount (it was requested for another payout method). Reject it and ask the player to request again.' };
   const blocked = cash.payoutBlocker(db, w); if (blocked) return { error: blocked };
+  if (w.autoPayout?.state === 'signing') return { error: 'This withdrawal is being signed for an automatic payout right now.' };
   const busy = withdrawals(db).find((x) => x.id !== w.id && x.status === 'processing' && isBtc(x));
   if (busy) return { error: 'Another Bitcoin payout (' + busy.id + ') is not resolved yet. Finish it first: it must be confirmed on Bitcoin, or returned by you after the "not sent" checks.' };
   cash.markProcessing(db, w);
@@ -391,7 +392,7 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       const found = all.filter((f) => !known.has(f.txid));
       if (!found.length) continue;
       w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
-      require('./payments').hold(db, w.userId, 'Bitcoin reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review');
+      require('./payments').hold(db, w.userId, 'Bitcoin reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review', 'a payment on your account needs a check');
       log(db, null, 'late_transfer_after_refund', w, { found });
       require('./economy').alertOwners(db, 'finance_btc_payout_late_transfer', 'Bitcoin went out after a "not sent" refund', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was refunded, but Bitcoin then reached the player: ' + found.map((f) => f.txid).join(', ') + '. The player may have been paid twice. Their account is on a payment hold (no withdrawals) until you review it.');
       n++;

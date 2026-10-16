@@ -272,7 +272,7 @@ function buy(db, user, cardId, { requestKey = null, req = null } = {}) {
   const blocked = regionBlock(db, user, card, req);
   if (blocked) return { error: blocked };
   if (!stockOf(card)) return { error: card.name + ' is out of stock right now.' };
-  if (unlockedBalance(db, user.id) < card.priceCents) return { error: 'You need ' + money(card.priceCents) + ' unlocked to buy this. Tokens still clearing and legacy Tokens cannot buy gift cards.' };
+  if (unlockedBalance(db, user.id) < card.priceCents) return { error: 'You need ' + money(card.priceCents) + ' of available Tokens to buy this. Pending and legacy Tokens can\'t buy gift cards.' };
   if (!keys().enc) return { error: 'The gift card store is not ready. Please contact support.' };
   let delivery = null;
   const r = require('./economy').sell(db, user, {

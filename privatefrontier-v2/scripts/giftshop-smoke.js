@@ -77,7 +77,7 @@ const card = (db, name) => gs.state(db).cards.find((c) => c.name === name);
   clearing(db, alpha.id, 5000); legacy(db, alpha.id, 5000);
   db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
   assert.equal(gs.unlockedBalance(db, alpha.id), 0);
-  assert.match(gs.buy(db, alpha, steam.id, { requestKey: 'k1' }).error, /unlocked/);
+  assert.match(gs.buy(db, alpha, steam.id, { requestKey: 'k1' }).error, /available Tokens/);
   assert.equal(gs.stockOf(steam), 2);
 
   cleared(db, alpha.id, 2500);

@@ -615,7 +615,7 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
   if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send gifts.', code: 'vip' };
   if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive gifts.' };
   if (recipient.id === sender.id) return { error: 'Buy it for yourself from the Shop instead.' };
-  if (sharedNetwork) return { error: 'Gifts between accounts on the same internet connection are not allowed.' };
+  if (sharedNetwork) return { error: 'Gifts between these accounts are not allowed. If you think this is a mistake, contact Support.' };
   let name, priceCents, give;
   if (kind === 'sticker') {
     const item = sticker(itemId);
@@ -707,10 +707,10 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   if (!Number.isFinite(cents) || cents < TIP_MIN_CENTS) return { error: 'The smallest tip is ' + money(TIP_MIN_CENTS) + '.' };
   const finance = require('./finance');
   const canTip = finance.spendable(db, sender.id, ['promo', 'funded']);
-  if (cents > canTip) return { error: 'You only have ' + money(canTip) + ' you can tip (Tokens still clearing cannot be passed on).' };
+  if (cents > canTip) return { error: 'You only have ' + money(canTip) + ' you can tip (Pending Tokens can\'t be passed on).' };
   const left = TIP_DAILY_LIMIT_CENTS - tipsSentToday(db, sender.id, nowMs);
   if (cents > left) return { error: left > 0 ? 'You can tip ' + money(left) + ' more today (limit ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day).' : 'You reached today\'s tip limit of ' + money(TIP_DAILY_LIMIT_CENTS) + '.' };
-  if (sharedNetwork) return { error: 'Tips between accounts on the same internet connection are not allowed.' };
+  if (sharedNetwork) return { error: 'Tips between these accounts are not allowed. If you think this is a mistake, contact Support.' };
   const tipId = keyedId || id('tip');
   // A tip is a transfer: legacy Tokens arrive as legacy, backed Tokens arrive backed and their
   // $1-per-Token backing moves with them. Nothing is created or lost.

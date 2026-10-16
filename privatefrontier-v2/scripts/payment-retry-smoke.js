@@ -9,10 +9,10 @@
 //   - orders that never reached a payment page are cancelled when a new one is made, or after a day;
 //   - opening payment pages is paced (one per player at a time, a site-wide ceiling, and a short
 //     wait between pages only after many in a few minutes), never counted per hour.
-// Signed callbacks, Plisio's API check, idempotent crediting and the books are unchanged.
+// Signed notifications, NOWPayments' API check, idempotent crediting and the books are unchanged.
 //
 //   Part A (in memory) and Part B (HTTP, the real server.js in a throw-away folder, owner live test
-//   mode with a local stand-in for api.plisio.net). No network; data/db.json is never touched.
+//   mode with a local stand-in for api.nowpayments.io). No network; data/db.json is never touched.
 //
 //   node scripts/payment-retry-smoke.js
 const fs = require('fs');
@@ -23,18 +23,22 @@ const crypto = require('crypto');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 
-const SECRET = 'retry-plisio-secret-' + crypto.randomBytes(8).toString('hex');
+const API_KEY = 'retry-np-key-' + crypto.randomBytes(8).toString('hex');
+const IPN = 'retry-np-ipn-' + crypto.randomBytes(8).toString('hex');
 const EDGE = 'retry-smoke-edge-secret-0123456789';
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'retry-smoke-ledger-key-0123456789abcd';
 process.env.PF_QUIET_SECURITY_LOG = '1';
-process.env.PLISIO_SECRET_KEY = SECRET;
+process.env.NOWPAYMENTS_API_KEY = API_KEY;
+process.env.NOWPAYMENTS_IPN_SECRET = IPN;
 process.env.PUBLIC_URL = 'https://tokenblox.example';
-process.env.PLISIO_OWNER_TEST = '1';
-for (const k of ['PLISIO_PUBLIC', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET']) delete process.env[k];
+process.env.NOWPAYMENTS_OWNER_TEST = '1';
+Object.assign(process.env, { NOWPAYMENTS_BTC_ADDRESS: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', NOWPAYMENTS_USDT_ADDRESS: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', NOWPAYMENTS_SOLANA_ADDRESS: '6SddU3JJ4SdjzbVAYxMnt2rtd7zT2cHvvPGNhQFAMK5J' });
+for (const k of ['NOWPAYMENTS_PUBLIC', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'BTC_API_URL', 'BTC_API_URL_2']) delete process.env[k];
 
 const APP = path.join(__dirname, '..');
 const store = require('../lib/store');
-const plisio = require('../lib/plisio');
+const np = require('../lib/nowpayments');
+const help = require('./helpers/nowpayments-api');
 const payments = require('../lib/payments');
 const finance = require('../lib/finance');
 const journal = require('../lib/journal');
@@ -60,45 +64,16 @@ const books = (db, where) => {
   const issues = [...journal.verify(db), ...economy.backingIssues(db), ...finance.poolIssues(db), ...payments.integrityIssues(db)];
   eq(issues.map((i) => i.key), [], where + ': books balanced and consistent');
 };
-function signed(fields, secret = SECRET) {
-  const body = { ...fields };
-  body.verify_hash = crypto.createHmac('sha1', secret).update(JSON.stringify(fields)).digest('hex');
-  return JSON.stringify(body);
-}
-// Plisio's callback (?json=true) for a BTC order the client paid in full, commission on top.
-function callbackFor(order, status, amount = order.plisio.invoiceTotalSum) {
-  return { txn_id: order.plisio.txnId, ipn_type: 'invoice', merchant: 'TokenBlox', merchant_id: '6650aa', amount, currency: 'BTC', psys_cid: 'BTC', order_number: order.id, order_name: 'TokenBlox Tokens', confirmations: '1', status, source_currency: 'USD', source_amount: (order.totalCents / 100).toFixed(2), source_rate: '0.00001600', invoice_commission: '0.00000080', invoice_sum: (order.totalCents / 100 * 0.000016).toFixed(8), invoice_total_sum: order.plisio.invoiceTotalSum, comment: '' };
-}
-// Stand-in for api.plisio.net: invoices, operation status, balances and rates.
-function fakeApi() {
-  const calls = [], ops = new Map(), balances = { BTC: '0', USDT: '0' }, rates = { BTC: '0.00001600', USDT: '1.000000' };
-  let n = 0;
-  const fetchImpl = async (url) => {
-    const u = new URL(url); calls.push(u);
-    const json = (status, body) => ({ status, text: async () => JSON.stringify(body) });
-    if (u.searchParams.get('api_key') !== SECRET) return json(401, { status: 'error', data: { code: 401 } });
-    if (u.pathname.endsWith('/invoices/new')) {
-      const id = 'b1c2d3e4f5a6' + String(++n).padStart(12, '0');
-      const usd = Number(u.searchParams.get('source_amount'));
-      ops.set(id, { id, status: 'new', order: u.searchParams.get('order_number') });
-      return json(200, { status: 'success', data: { txn_id: id, invoice_url: 'https://plisio.net/invoice/' + id, invoice_total_sum: (usd * 0.000016 + 0.0000008).toFixed(8) } });
-    }
-    const bm = u.pathname.match(/\/balances\/([A-Z]+)$/);
-    if (bm) return json(200, { status: 'success', data: { psys_cid: bm[1], currency: bm[1], balance: balances[bm[1]] } });
-    if (u.pathname.endsWith('/currencies/USD')) return json(200, { status: 'success', data: Object.entries(rates).map(([cid, r]) => ({ name: cid, cid, currency: cid, rate_usd: r, fiat: 'USD' })) });
-    const m = u.pathname.match(/\/operations\/([A-Za-z0-9]+)$/);
-    if (m) return ops.has(m[1]) ? json(200, { status: 'success', data: ops.get(m[1]) }) : json(404, { status: 'error', data: { code: 111 } });
-    return json(404, { status: 'error', data: {} });
-  };
-  return { fetchImpl, calls, ops, balances, rates, invoices: () => calls.filter((u) => u.pathname.endsWith('/invoices/new')).length };
-}
-const runSync = (db, api, nowMs = Date.now()) => plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs });
-const buy = (db, pkg = 'pkg_10', coin = 'BTC', extra = {}) => payments.createOrder(db, U(db), { packageId: pkg, providerName: 'plisio', coin, termsVersion: 'v1', ...extra });
+// NOWPayments' stand-in (invoices, payments, minimums) and its signed notifications.
+const fakeApi = () => help.npApi({ apiKey: API_KEY });
+const notify = (db, rec, secret = IPN) => { const n = help.notification(rec, secret); return np.receiveIpn(db, n.raw, n.headers, '127.0.0.1'); };
+const runSync = (db, api, nowMs = Date.now()) => np.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs });
+const buy = (db, pkg = 'pkg_10', coin = 'BTC', extra = {}) => payments.createOrder(db, U(db), { packageId: pkg, providerName: 'nowpayments', coin, termsVersion: 'v1', ...extra });
 async function withInvoice(db, api, r) {
-  const inv = await plisio.createInvoice(r.order, U(db), { fetchImpl: api.fetchImpl });
+  const inv = await np.createInvoice(r.order, U(db), { fetchImpl: api.fetchImpl });
   assert.ok(inv.record, JSON.stringify(inv));
   r.order.checkoutStartedAt = new Date().toISOString();
-  r.order.plisio = inv.record;
+  r.order.nowpayments = inv.record;
   return r.order;
 }
 
@@ -106,7 +81,7 @@ async function withInvoice(db, api, r) {
   // ---------------- A. in memory ----------------
   {
     const db = world(), api = fakeApi();
-    ok(plisio.ownerBypass(db, U(db)), 'owner live test mode is on for these checks');
+    ok(np.ownerBypass(db, U(db)), 'owner live test mode is on for these checks');
     // A1. No attempt limit: many unfinished payments in a row are all allowed.
     const made = [];
     for (let i = 0; i < 12; i++) {
@@ -117,30 +92,32 @@ async function withInvoice(db, api, r) {
     }
     ok(!/5 payments/.test(JSON.stringify(db)), 'the old "5 payments in the last hour" error never appears');
     eq(new Set(made).size, 6, 'twelve clicks on six different purchases (3 packages × 2 coins) give six orders: each repeat went back to its open invoice');
-    eq(api.invoices(), 6, 'and six invoices, no duplicates');
+    eq(api.invoices.size, 6, 'and six invoices, no duplicates');
     // A2. Reuse needs exactly the same purchase.
     const a = buy(db, 'pkg_10', 'BTC');
     ok(a.reused && a.order.id === made[0], 'the same package and coin goes back to the waiting order');
     eq(a.url, '/wallet/orders/' + a.order.id + '/pay', 'and to its payment page, which opens the same invoice');
-    eq(plisio.openInvoice(a.order), a.order.plisio.invoiceUrl, 'the invoice is still payable');
+    eq(np.openInvoice(a.order), a.order.nowpayments.invoiceUrl, 'the invoice is still offered');
     ok(!buy(db, 'pkg_10', 'BTC', { termsVersion: 'v2' }).reused, 'a new terms version makes a new order');
-    // A3. An expired or ended invoice is never reused.
-    const expiring = payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'plisio', coin: 'BTC', termsVersion: 'v3' });
+    // A3. An invoice past its reuse time, or one with money on its way, is never reused.
+    const expiring = payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v3' });
     await withInvoice(db, api, expiring);
-    expiring.order.plisio.expiresAt = new Date(Date.now() - 1000).toISOString();
-    const after = payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'plisio', coin: 'BTC', termsVersion: 'v3' });
-    ok(!after.reused && after.order.id !== expiring.order.id, 'an expired invoice: a new order (and a new invoice)');
+    expiring.order.nowpayments.reuseUntil = new Date(Date.now() - 1000).toISOString();
+    const after = payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v3' });
+    ok(!after.reused && after.order.id !== expiring.order.id, 'an invoice past its reuse time: a new order (and a new invoice)');
     await withInvoice(db, api, after);
-    after.order.plisio.status = 'cancelled';
-    ok(!payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'plisio', coin: 'BTC', termsVersion: 'v3' }).reused, 'an invoice Plisio reported cancelled: a new order');
+    notify(db, api.pay(after.order, { status: 'expired', paid: '0' }));
+    ok(payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v3' }).reused, 'a payment that expired unpaid (fixed rate): the same invoice is offered again');
+    notify(db, api.pay(after.order, { status: 'confirming' }));
+    ok(!payments.createOrder(db, U(db), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v3' }).reused, 'a payment on its way (confirming): a new order');
     // A4. Orders that never reached a payment page are replaced, never left "waiting".
     const db2 = world();
-    const n1 = payments.createOrder(db2, U(db2), { packageId: 'pkg_10', providerName: 'plisio', coin: 'BTC', termsVersion: 'v1' }).order;
+    const n1 = payments.createOrder(db2, U(db2), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v1' }).order;
     ok(!payments.checkoutOpened(n1), 'a fresh order has no payment page yet');
-    const n2 = payments.createOrder(db2, U(db2), { packageId: 'pkg_20', providerName: 'plisio', coin: 'BTC', termsVersion: 'v1' }).order;
+    const n2 = payments.createOrder(db2, U(db2), { packageId: 'pkg_20', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v1' }).order;
     eq([n1.status, n1.cancelReason, n2.status], ['cancelled', 'replaced', 'created'], 'starting another purchase cancels the one that never opened');
     n2.checkoutStartedAt = new Date().toISOString();
-    const n3 = payments.createOrder(db2, U(db2), { packageId: 'pkg_5', providerName: 'plisio', coin: 'BTC', termsVersion: 'v1' }).order;
+    const n3 = payments.createOrder(db2, U(db2), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v1' }).order;
     eq([n2.status, n3.status], ['created', 'created'], 'an order whose payment page was opened is never cancelled that way (money may come)');
     n3.createdAt = new Date(Date.now() - 2 * DAY).toISOString();
     eq(payments.expireUnopened(db2), 1, 'the daily cleanup cancels an unopened order after a day');
@@ -150,21 +127,21 @@ async function withInvoice(db, api, r) {
     db2.finance.orders.push(t1);
     eq([payments.checkoutOpened(t1), payments.reusable(t1), payments.expireUnopened(db2), t1.status], [true, false, 0, 'created'], 'sandbox test orders are left alone');
     // A5. "Cancel this payment".
-    const c1 = payments.createOrder(db2, U(db2), { packageId: 'pkg_10', providerName: 'plisio', coin: 'USDT', termsVersion: 'v1' }).order;
+    const c1 = payments.createOrder(db2, U(db2), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 'v1' }).order;
     const cr = payments.abandonOrder(db2, U(db2), c1.id);
     eq([cr.cancelled, c1.status], [true, 'cancelled'], 'no payment page yet: cancelled at once');
     eq(payments.abandonOrder(db2, U(db2), c1.id).error, 'This payment can no longer be cancelled.', 'cancelling twice is refused');
     eq(payments.abandonOrder(db2, { id: 'usr_someoneelse' }, n2.id).error, 'This payment can no longer be cancelled.', 'nobody else can cancel it');
-    const c2r = payments.createOrder(db2, U(db2), { packageId: 'pkg_20', providerName: 'plisio', coin: 'BTC', termsVersion: 'v1' });
+    const c2r = payments.createOrder(db2, U(db2), { packageId: 'pkg_20', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'v1' });
     ok(c2r.reused && c2r.order.id === n2.id, 'n2 (opened, not paid) is the waiting order for this purchase');
   }
 
-  // A7. Card-testing limits (lib/cardRisk.js): card providers only. Plisio keeps unlimited retries.
+  // A7. Card-testing limits (lib/cardRisk.js): card providers only. Crypto (NOWPayments) keeps unlimited retries.
   // No card provider is connected (Xsolla and PayDo were removed; Card shows as "Soon"), so the
   // limits are checked here with a test card provider registered for this block only.
   {
     const cardRisk = require('../lib/cardRisk');
-    eq([cardRisk.isCardProvider('paydo'), cardRisk.isCardProvider('whop'), cardRisk.isCardProvider('plisio'), cardRisk.isCardProvider('testpay'), cardRisk.isCardProvider('xsolla'), cardRisk.CARD_PROVIDERS.size], [false, false, false, false, false, 0], 'no card provider is connected: PayDo and Xsolla were removed, never Plisio');
+    eq([cardRisk.isCardProvider('paydo'), cardRisk.isCardProvider('whop'), cardRisk.isCardProvider('plisio'), cardRisk.isCardProvider('nowpayments'), cardRisk.isCardProvider('testpay'), cardRisk.isCardProvider('xsolla'), cardRisk.CARD_PROVIDERS.size], [false, false, false, false, false, false, 0], 'no card provider is connected: PayDo and Xsolla were removed; crypto is never one');
     cardRisk.CARD_PROVIDERS.add('cardtest');
     const C = cardRisk.CARD, NOW = Date.now(), MIN = 60000;
     const base = () => { const db = world(); db.finance.orders = []; db.finance.paymentEvents = []; return db; };
@@ -214,9 +191,9 @@ async function withInvoice(db, api, r) {
     db = base(); u = player(db);
     for (let i = 0; i < C.networkDeclinesPerDay; i++) decline(db, card(db, player(db).id, 5 * 3600000, { checkoutNet: 'netD' }), 5 * 3600000);
     ok(/from your network are paused/.test(cardRisk.checkoutProblem(db, u, { net: 'netD' }, NOW)), 'many declines from one network pause card checkouts there');
-    // Plisio orders never count toward card limits.
+    // Crypto orders never count toward card limits.
     db = base(); u = player(db);
-    for (let i = 0; i < 30; i++) card(db, u.id, i * MIN, { provider: 'plisio' });
+    for (let i = 0; i < 30; i++) card(db, u.id, i * MIN, { provider: 'nowpayments' });
     eq(cardRisk.checkoutProblem(db, u, {}, NOW), '', 'thirty crypto checkouts do not limit card payments, and are never limited themselves');
     // Marks are keyed hashes, never addresses.
     const mark = cardRisk.hashMark('net', '203.0.113.5');
@@ -233,25 +210,27 @@ async function withInvoice(db, api, r) {
     const retry = buy(db);
     ok(!retry.reused && retry.order.id !== first.id, 'the retry gets a new order (the cancelled one is never offered again)');
     const second = await withInvoice(db, api, retry);
-    // The player had in fact paid the first invoice: Plisio confirms it, callbacks repeat, the job runs often.
-    api.ops.get(first.plisio.txnId).status = 'completed';
-    for (let i = 0; i < 3; i++) plisio.receiveCallback(db, signed(callbackFor(first, 'completed')), {}, '127.0.0.1');
+    // The player had in fact paid the first invoice: NOWPayments confirms it, notifications repeat,
+    // the job runs often.
+    const paid = api.pay(first, {});
+    for (let i = 0; i < 3; i++) notify(db, paid);
     await runSync(db, api); await runSync(db, api, Date.now() + 5 * 60000); await runSync(db, api, Date.now() + 10 * 60000);
     eq(first.status, 'captured', 'the first payment is credited although the player cancelled it');
     eq(journal.journal(db).filter((e) => e.idemKey === 'order:' + first.id + ':captured').length, 1, 'exactly once');
     eq(finance.poolBalances(db, OWNER.id).funded_pending + finance.poolBalances(db, OWNER.id).funded, 1000, '10 Tokens, not 20');
     eq(second.status, 'created', 'the second order still waits for its own payment');
-    // The second invoice expires unpaid: the order ends as failed, nothing credited.
-    api.ops.get(second.plisio.txnId).status = 'expired';
-    plisio.receiveCallback(db, signed(callbackFor(second, 'expired', '0')), {}, '127.0.0.1');
+    // The second invoice's payment expires unpaid: a day later the order ends as failed, nothing credited.
+    notify(db, api.pay(second, { status: 'expired', paid: '0' }));
     await runSync(db, api, Date.now() + 15 * 60000);
+    eq(second.status, 'created', 'while its invoice may still be used, the order waits');
+    await runSync(db, api, Date.now() + np.FAIL_AFTER_MS + 60000);
     eq(second.status, 'failed', 'an unpaid invoice ends as failed (accurate status)');
     eq(finance.poolBalances(db, OWNER.id).funded_pending + finance.poolBalances(db, OWNER.id).funded, 1000, 'still 10 Tokens');
-    // A forged callback for the waiting retry changes nothing.
+    // A forged notification for the waiting retry changes nothing.
     const third = await withInvoice(db, api, buy(db));
-    eq(plisio.receiveCallback(db, signed(callbackFor(third, 'completed'), 'not-the-secret-key-000000'), {}, '127.0.0.1').status, 422, 'a forged callback is refused');
+    eq(notify(db, api.pay(third, {}), 'not-the-ipn-secret-00000000').status, 401, 'a forged notification is refused');
     await runSync(db, api, Date.now() + 20 * 60000);
-    eq(third.status, 'created', 'nothing is credited without Plisio\'s API and a signed callback');
+    eq(third.status, 'created', 'nothing is credited without a signed notification and NOWPayments\' API');
     books(db, 'retries');
   }
 
@@ -274,10 +253,10 @@ async function withInvoice(db, api, r) {
   const session = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(seed, OWNER.id, { ip: '127.0.0.1', userAgent: 'retry-smoke' });
   fs.writeFileSync(dbFile, JSON.stringify(seed, null, 2));
   const api = fakeApi();
-  const stand = http.createServer(async (req, res) => { const r = await api.fetchImpl('https://api.plisio.net' + req.url); res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(await r.text()); });
+  const stand = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const [status, body] = api.answer(req.method, new URL(req.url, 'http://x'), b ? JSON.parse(b) : null, req.headers); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }); });
   await new Promise((r) => stand.listen(0, '127.0.0.1', r));
   const PORT = 6900 + Math.floor(Math.random() * 800);
-  child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, PLISIO_SECRET_KEY: SECRET, PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + stand.address().port + '/api/v1' } });
+  child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_BTC_ADDRESS: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', NOWPAYMENTS_USDT_ADDRESS: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', NOWPAYMENTS_SOLANA_ADDRESS: '6SddU3JJ4SdjzbVAYxMnt2rtd7zT2cHvvPGNhQFAMK5J', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + stand.address().port + '/v1' } });
   child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
   const request = (method, p, { form = null, raw = null, headers = {} } = {}) => new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : raw;
@@ -288,20 +267,25 @@ async function withInvoice(db, api, r) {
   const live = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
   const msgOf = (r) => { try { return decodeURIComponent(new URL(r.location, 'http://x').searchParams.get('msg') || ''); } catch { return ''; } };
   const orderOf = (id) => live().finance.orders.find((o) => o.id === id);
-  const post = (pkg, coin = 'BTC') => request('POST', '/wallet/buy', { form: { packageId: pkg, kind: 'tokens', acceptTerms: '1', provider: 'plisio:' + coin } });
+  const post = (pkg, coin = 'BTC') => request('POST', '/wallet/buy', { form: { packageId: pkg, kind: 'tokens', acceptTerms: '1', provider: 'nowpayments:' + coin } });
   const idOf = (r) => (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+  // The first visit to a payment page makes the invoice and shows the order page (the price and the
+  // fees the buyer pays on top); "Continue" visits it again and opens NOWPayments' page.
+  const openPay = async (loc) => { const first = await request('GET', loc); return first.location === loc.replace(/\/pay$/, '') ? request('GET', loc) : first; };
   try {
     await waitFor(async () => [200, 302, 303].includes((await request('GET', '/login')).status), 20000, 'server start');
     // B1. Buy, open the invoice, retry the same purchase: same order, same invoice.
     const b1 = await post('pkg_10');
     const id1 = idOf(b1);
     ok(/\/pay$/.test(b1.location), 'the purchase goes to its payment page: ' + b1.location + ' ' + msgOf(b1));
+    const review = await request('GET', b1.location);
+    eq(review.location, '/wallet/orders/' + id1, 'the first visit makes the invoice and shows the order page with the price and fees');
     const p1 = await request('GET', b1.location);
-    ok(/^https:\/\/plisio\.net\/invoice\//.test(p1.location), 'Plisio\'s invoice opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p1.location), 'NOWPayments\' invoice opens');
     const b1again = await post('pkg_10');
     eq(idOf(b1again), id1, 'trying the same purchase again goes back to the same order');
     eq((await request('GET', b1again.location)).location, p1.location, 'and to the same invoice');
-    eq(api.invoices(), 1, 'one invoice at Plisio');
+    eq(api.invoices.size, 1, 'one invoice at NOWPayments');
     const page = await request('GET', '/wallet/orders/' + id1);
     ok(page.body.includes('Cancel this payment'), 'the order page offers "Cancel this payment"');
     // B2. Cancel and retry, again and again: no "5 payments" limit.
@@ -312,31 +296,31 @@ async function withInvoice(db, api, r) {
       const b = await post('pkg_10');
       const id = idOf(b);
       ok(id && id !== prev && /\/pay$/.test(b.location), 'retry ' + (i + 1) + ' starts a new payment at once: ' + msgOf(b));
-      const p = await request('GET', b.location);
-      ok(/^https:\/\/plisio\.net\/invoice\//.test(p.location), 'retry ' + (i + 1) + ' opens a new invoice: ' + p.location + ' ' + msgOf(p));
+      const p = await openPay(b.location);
+      ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p.location), 'retry ' + (i + 1) + ' opens a new invoice: ' + p.location + ' ' + msgOf(p));
       prev = id;
     }
     ok(!/5 payments/.test(JSON.stringify(live())), 'the old limit message is gone');
-    eq(api.invoices(), 8, 'eight invoices for eight separate attempts');
+    eq(api.invoices.size, 8, 'eight invoices for eight separate attempts');
     const cancelled = await request('GET', '/wallet/orders/' + id1);
-    ok(cancelled.body.includes('Cancelled by you') && !cancelled.body.includes('Open the Plisio payment page') && !cancelled.body.includes('Cancel this payment'), 'a cancelled order reads "Cancelled by you" and offers no payment link');
+    ok(cancelled.body.includes('Cancelled by you') && !cancelled.body.includes('Open the NOWPayments payment page') && !cancelled.body.includes('Cancel this payment'), 'a cancelled order reads "Cancelled by you" and offers no payment link');
     const cancelledPay = await request('GET', '/wallet/orders/' + id1 + '/pay');
     ok(/cancelled this payment/.test(msgOf(cancelledPay)), 'its payment page no longer opens: ' + msgOf(cancelledPay));
     // B3. Pacing (not a quota): after 10 payment pages in 10 minutes, a short wait between new ones.
     const c8 = await request('POST', '/wallet/orders/' + prev + '/cancel', { form: {} });
     ok(/Payment cancelled/.test(msgOf(c8)), 'cancel the eighth');
     const b9 = await post('pkg_20');
-    const p9 = await request('GET', b9.location);
-    ok(/^https:\/\/plisio\.net\/invoice\//.test(p9.location), 'the ninth page opens');
+    const p9 = await openPay(b9.location);
+    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p9.location), 'the ninth page opens');
     await request('POST', '/wallet/orders/' + idOf(b9) + '/cancel', { form: {} });
     const b10 = await post('pkg_5');
-    ok(/^https:\/\/plisio\.net\/invoice\//.test((await request('GET', b10.location)).location), 'the tenth page opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test((await openPay(b10.location)).location), 'the tenth page opens');
     await request('POST', '/wallet/orders/' + idOf(b10) + '/cancel', { form: {} });
-    const before11 = api.invoices();
+    const before11 = api.invoices.size;
     const b11 = await post('pkg_10', 'USDT');
     const p11 = await request('GET', b11.location);
-    ok(/Wait \d+ seconds/.test(msgOf(p11)) && /Nothing was charged/.test(msgOf(p11)), 'the eleventh within minutes waits a few seconds: ' + msgOf(p11));
-    eq(api.invoices(), before11, 'no invoice was requested from Plisio');
+    ok(/[Ww]ait \d+ seconds/.test(msgOf(p11)) && !/many payment pages/.test(msgOf(p11)) && /Nothing was charged/.test(msgOf(p11)), 'the eleventh within minutes waits a few seconds: ' + msgOf(p11));
+    eq(api.invoices.size, before11, 'no invoice was requested from NOWPayments');
     eq(orderOf(idOf(b11)).checkoutStartedAt, undefined, 'and the order is not marked as opened');
     // B4. An order that never reached a payment page is cancelled right away; the retry is free.
     const b12 = await post('pkg_20', 'USDT');
@@ -344,15 +328,14 @@ async function withInvoice(db, api, r) {
     ok(/Nothing was charged/.test(msgOf(c12)), 'no payment page yet: "Nothing was charged"');
     eq(orderOf(idOf(b12)).status, 'cancelled', 'status cancelled');
     // B5. The first (cancelled) invoice was paid after all: credited once by the payout job.
-    const first = orderOf(id1);
-    api.ops.get(first.plisio.txnId).status = 'completed';
-    const cb = await request('POST', '/api/payments/webhook/plisio?json=true', { raw: signed(callbackFor(first, 'completed')), headers: { 'content-type': 'application/json' } });
-    eq(cb.status, 200, 'Plisio\'s signed callback is accepted');
-    await request('POST', '/api/payments/webhook/plisio?json=true', { raw: signed(callbackFor(first, 'completed')), headers: { 'content-type': 'application/json' } });
+    const note = help.notification(api.pay(orderOf(id1), {}), IPN);
+    const cb = await request('POST', '/api/payments/webhook/nowpayments', { raw: note.raw, headers: note.headers });
+    eq(cb.status, 200, 'NOWPayments\' signed notification is accepted');
+    await request('POST', '/api/payments/webhook/nowpayments', { raw: note.raw, headers: note.headers });
     await waitFor(() => orderOf(id1).status === 'captured', 15000, 'the payout job to credit the paid invoice');
     await new Promise((r) => setTimeout(r, 2500));
     const db = live();
-    eq((db.finance.journal || []).filter((e) => e.idemKey === 'order:' + id1 + ':captured').length, 1, 'credited exactly once, although cancelled, with repeated callbacks and job runs');
+    eq((db.finance.journal || []).filter((e) => e.idemKey === 'order:' + id1 + ':captured').length, 1, 'credited exactly once, although cancelled, with repeated notifications and job runs');
     eq((db.ledger || []).filter((e) => e.userId === OWNER.id && e.type !== 'legacy').reduce((s, e) => s + Number(e.amountCents || 0), 0), 1000, 'the owner has the 10 Tokens of that order and nothing else');
     eq(db.finance.orders.filter((o) => o.status === 'captured').length, 1, 'no other order was credited');
     eq(serverErrors, [], 'no server errors');

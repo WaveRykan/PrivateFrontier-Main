@@ -255,7 +255,7 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     const pools = poolOrder || finance.SPEND_ORDER;
     if (finance.spendable(db, user.id, pools) < price) {
       // Never say "no balance" when the player has Bonus Tokens that cannot pay for this.
-      const bonus = promo.balance(db, user.id);
+      const bonus = promo.featureOn(db) ? promo.balance(db, user.id) : 0;
       const why = bonus > 0 ? (promo.spendBlock(db, user, promo.categoryOf(order.sku, order.category)) ? ' Your ' + money(bonus) + ' Bonus Tokens can\'t be used for this purchase.' : ' You can pay with your Bonus Tokens instead (choose Pay with Bonus Tokens).') : '';
       return { error: 'Insufficient spendable Tokens for this purchase. You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' + why };
     }
@@ -365,6 +365,9 @@ function withholdingFor(db, user, cents) {
 // where the owner allows it; otherwise TokenBlox absorbs the fee from available business funds.
 function feeEstimate(cfg, cents) { return Math.round(cents * Number(cfg?.percentBps || 0) / 10000) + Number(cfg?.fixedCents || 0); }
 function purchaseFee(db, user, provider, baseCents) {
+  // A provider whose fees the buyer pays to it directly (NOWPayments: fee paid by user) costs
+  // TokenBlox nothing and gets no surcharge (it would charge the buyer twice).
+  if (require('./payments').PROVIDERS[provider]?.customerPaysFees) return { estimateCents: 0, surchargeCents: 0, absorbedCents: 0 };
   const s = fa().settings(db);
   const est = feeEstimate(s.providerFees?.[provider], baseCents);
   const cc = (require('./countries').residence(user) || '');
@@ -533,15 +536,18 @@ function recordOrderMargin(db, order, { settlementCents, source }) {
 // any country sells Tokens, in every country with a tax rule plus all the others together).
 function marginEstimates(db) {
   const s = fa().settings(db), payments = require('./payments'), countries = require('./countries'), finance = require('./finance');
-  // Token sales go through Plisio now (Xsolla was removed, October 2026): its fee estimate.
-  const pf = s.providerFees?.plisio || null;
+  // Token sales go through NOWPayments now (Xsolla, PayDo and Plisio were removed, October
+  // 2026), and its buyers pay every NOWPayments and network fee themselves (fee paid by user):
+  // TokenBlox's own provider cost per sale is nothing.
+  const buyerPays = Boolean(require('./payments').PROVIDERS.nowpayments?.customerPaysFees);
+  const pf = buyerPays ? null : s.providerFees?.nowpayments || null;
   const selling = countries.COUNTRIES.filter((c) => countries.allowed(db, c.code, 'token_purchase')).map((c) => c.code);
   const rules = taxRules(db).filter((r) => r.kind !== 'withholding' && (r.appliesTo || []).includes('tokens'));
   const groups = rules.filter((r) => !selling.length || selling.includes(r.country)).map((r) => ({ label: countries.NAME.get(r.country) || r.country, countries: [r.country], rule: r }));
   const others = selling.filter((c) => !rules.some((r) => r.country === c));
   if (!selling.length || others.length) groups.push({ label: selling.length ? others.length + ' other countr' + (others.length === 1 ? 'y' : 'ies') + ' (no tax rule entered)' : 'Countries without a tax rule', countries: others, rule: null });
   const missing = [];
-  if (!pf) missing.push('Plisio fees (Admin → Finance → Fees, provider "plisio")');
+  if (!pf && !buyerPays) missing.push('NOWPayments fees (Admin → Finance → Fees, provider "nowpayments")');
   if (!s.refundLossBps) missing.push('expected refunds and chargebacks');
   if (!s.businessTaxBps) missing.push('business tax');
   // No tax rule is never read as "no VAT": those countries are shown without tax and listed here.

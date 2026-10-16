@@ -1,5 +1,5 @@
 'use strict';
-// PayDo removal (owner decision, October 2026: Plisio is the only payment provider, BTC and USDT
+// PayDo removal (owner decision, October 2026: NOWPayments, which replaced Plisio, is the only payment provider, BTC and USDT
 // ERC-20 only; Card shows as "Soon"). PayDo is gone as a payment provider, and nothing it recorded
 // before is lost or misread:
 //   Part A (in memory): no PayDo provider, order, webhook, CSP origin or card limit; historical PayDo
@@ -68,7 +68,7 @@ function withHistory(payments, db) {
     db.settings.finance = { ...(db.settings.finance || {}), packages: PACKAGES };
     ok(!fs.existsSync(path.join(APP, 'lib', 'paydo.js')), 'lib/paydo.js is gone');
     ok(!('paydo' in payments.PROVIDERS) && payments.provider('paydo') === null, 'PayDo is not a payment provider, even with its old variables set');
-    eq(Object.keys(payments.PROVIDERS).filter((k) => k !== 'testpay').sort(), ['plisio'], 'Plisio is the only real payment provider');
+    eq(Object.keys(payments.PROVIDERS).filter((k) => k !== 'testpay').sort(), ['nowpayments'], 'NOWPayments is the only real payment provider');
     eq(payments.createOrder(db, db.users[1], { packageId: 'pkg_20', providerName: 'paydo', termsVersion: 'v1' }).error, 'That payment method is not available.', 'no new PayDo order');
     eq(payments.receiveWebhook(db, 'paydo', JSON.stringify({ transaction: { id: 'x' } }), {}).status, 404, 'a PayDo notification is an unknown provider');
     eq((db.finance?.paymentEvents || []).length, 0, 'and records nothing');

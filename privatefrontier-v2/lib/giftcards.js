@@ -200,7 +200,7 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   if (!card) {
     user.giftCardFailedAttempts = [...failures, new Date(nowMs).toISOString()];
     const left = FAILED_ATTEMPT_LIMIT - user.giftCardFailedAttempts.length;
-    return { error: 'That gift card code is not valid.' + (left > 0 && left < 3 ? ' ' + left + ' attempt' + (left === 1 ? '' : 's') + ' left before a short lock.' : ''), counted: true };
+    return { error: 'That gift card code is not valid.', counted: true };
   }
   if ((card.redemptions || []).some((r) => r.userId === user.id)) return { error: 'You already redeemed this gift card.' };
   // Staff cannot turn a card they made into Tokens for themselves.
@@ -235,7 +235,7 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
     // the backed economy has nothing set aside and cannot be redeemed any more (it never
     // creates unbacked Tokens). The key makes a second credit impossible.
     const paid = require('./economy').payFromReserve(db, 'giftcard:' + card.id, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', fundingRef: 'giftcard:' + card.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ••••' + (card.last4 || String(card.code || '').slice(-4)) + ' redeemed' });
-    if (paid.error) return { error: 'This gift card is not funded, so it cannot be redeemed. Contact support.' };
+    if (paid.error) return { error: 'This gift card can\'t be redeemed right now. Contact Support.' };
     tx = paid.transaction;
   }
   card.redemptions = Array.isArray(card.redemptions) ? card.redemptions : [];

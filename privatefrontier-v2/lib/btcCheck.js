@@ -69,6 +69,9 @@ function configured() {
   return urlOk(a) && urlOk(b) && a !== b && fromAddresses().length > 0 && priceSources().length >= 2;
 }
 function enabled() { return on(process.env.PAYOUTS_MANUAL_BTC) && configured(); }
+// Both Bitcoin APIs are set (valid and different): enough to read transactions and balances
+// (lib/nowpayments.js settlement proof, lib/holdings.js), without the payout wallet.
+function apisReady() { const [a, b] = apiUrls(); return urlOk(a) && urlOk(b) && a !== b; }
 function setupProblem() {
   const [a, b] = apiUrls();
   if (!urlOk(a)) return 'BTC_API_URL is not set to an https Bitcoin mainnet API (Esplora, for example https://mempool.space/api).';
@@ -116,8 +119,10 @@ async function getJson(base, pathname, { fetchImpl = globalThis.fetch, what = 't
     throw new Error(err.name === 'AbortError' ? what + ' did not answer within 10 seconds' : String(err.message || err).replace(/https?:\/\/\S+/g, '[api]'));
   } finally { clearTimeout(timer); }
 }
+// opts.minTip: the lowest believable block height (mainnet 800000; only automatic payouts on a
+// test network pass that network's).
 const api = (url, opts = {}) => ({
-  tip: async () => { const t = await getJson(url, '/blocks/tip/height', { ...opts, text: true }); const n = Number(t); if (!Number.isInteger(n) || n < 800000) throw new Error('the Bitcoin API gave no usable block height'); return n; },
+  tip: async () => { const t = await getJson(url, '/blocks/tip/height', { ...opts, text: true }); const n = Number(t); if (!Number.isInteger(n) || n < (opts.minTip ?? 800000)) throw new Error('the Bitcoin API gave no usable block height'); return n; },
   tx: (txid) => getJson(url, '/tx/' + txid, { ...opts, allow404: true }),
   outspend: (txid, vout) => getJson(url, '/tx/' + txid + '/outspend/' + vout, opts),
   utxos: (address) => getJson(url, '/address/' + address + '/utxo', opts),
@@ -236,4 +241,4 @@ function exactAmountTo(histories, playerAddress, satsList, sinceMs) {
   return [...seen.values()];
 }
 
-module.exports = { confirmedSats, unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };
+module.exports = { apisReady, confirmedSats, unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };

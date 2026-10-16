@@ -1973,11 +1973,11 @@ async function handler(req, res) {
       if (!existing && !ownerLink) {
         const regBlock = countries.blockMessage(db, req, null, 'registration');
         if (regBlock) return refuse(regBlock + ' New accounts cannot be created from here.', 'signup_country_blocked', 'info');
-        if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
+        if (!oldEnough) return refuse('This Discord account can\'t join TokenBlox yet. Try again later, or contact staff in Discord.', 'signup_young_discord', 'info');
         const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
         // Internal addresses (Railway's proxies) are shared by everyone, so they are never counted.
         const recent = perIp && !security.isPrivateAddress(requestIp) ? db.users.filter((u) => u.signupIp && u.signupIp === requestIp && Date.now() - Date.parse(u.createdAt || 0) < 86400000).length : 0;
-        if (perIp && recent >= perIp) return refuse('Too many new TokenBlox accounts were made from this connection today. Try again tomorrow or ask staff in Discord.', 'signup_network_limit', 'high');
+        if (perIp && recent >= perIp) return refuse('A new TokenBlox account can\'t be created right now. Try again tomorrow, or contact staff in Discord.', 'signup_network_limit', 'high');
       }
 
       const linked = ensureDiscordUser(db, identity, member, requestIp, { grantStarter: oldEnough });
@@ -3226,7 +3226,7 @@ async function frontDoor(req, res) {
     }
   }
   const ip = security.clientIp(req) || 'unknown';
-  if (security.isBlocked(ip)) return plain(res, 429, 'Too many blocked requests came from your network. Try again in a few minutes.', { 'Retry-After': '900' });
+  if (security.isBlocked(ip)) return plain(res, 429, 'Access is temporarily limited. Try again in a few minutes.', { 'Retry-After': '900' });
 
   const filtered = security.filterRequest(req, req.url);
   if (filtered) {
@@ -3356,7 +3356,8 @@ seedAdmin();
 {
   // Start-up notices about the protection keys.
   const db = loadDb();
-  if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
+  if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET to exactly the contents of that file (never a new value).' });
+  if (security.keyFileMismatch()) noteEvent({ type: 'ledger_key_mismatch', severity: 'critical', detail: 'LEDGER_SECRET differs from data/ledger.key: one of them is not the key the ledger was sealed with. If Admin → Security reports the ledger as changed, set LEDGER_SECRET to the contents of data/ledger.key. Never delete either.' });
   if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && !security.edgeSecret()) noteEvent({ type: 'cf_edge_secret_missing', severity: 'medium', detail: 'TRUST_PROXY=cloudflare is set but CF_EDGE_SECRET is missing or shorter than 24 characters, so Cloudflare visitor addresses are not trusted. Railway\'s X-Real-IP is used instead.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
   // On Railway, everything in the data folder (players, balances, settings, packages, uploads,
@@ -3530,11 +3531,15 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
-  // Real balances against the books (lib/holdings.js): Plisio and the payout wallets, read only when
+  // Automatic payouts (lib/autoPayout.js; off unless AUTO_PAYOUTS is set and the owner turned them on): asks the
+  // separate payout signer for eligible withdrawals, broadcasts and checks them on the chain.
+  require('./lib/autoPayout').run(loadDb, saveDb).catch((err) => console.error('[auto payouts]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]')));
+  // Real balances against the books (lib/holdings.js): the payout wallets, read only when
   // set up, at most every 10 minutes. Never sends money.
   require('./lib/holdings').check(loadDb, saveDb).catch((err) => console.error('[holdings]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]').replace(/api_key=[^&\s]+/g, 'api_key=…')));
-  // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
-  require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
+  // NOWPayments: confirms crypto payments through NOWPayments' API and their payout transactions on
+  // the blockchain (lib/nowpayments.js); never sends money.
+  require('./lib/nowpayments').sync(loadDb, saveDb).catch((err) => console.error('[nowpayments]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).
   require('./lib/kinguin').sync(loadDb, saveDb).catch((err) => console.error('[kinguin]', err));
   // Roblox game identity (Admin → Platform → Games): confirm Universe and Place IDs with Roblox.

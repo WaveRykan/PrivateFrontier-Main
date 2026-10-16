@@ -60,10 +60,7 @@ const DEFAULTS = {
   // need a live payment provider, not payouts. (Owner decision: the lawyer's approval, the
   // provider's written approval and identity checks are no longer manual launch blockers; the
   // provider's own requirements still apply, because only a live, approved project takes money.)
-  tokenSalesEnabled: false,
-  // Plisio (owner decision, October 2026): the most settled money that may sit at Plisio and
-  // count as business money. 0 until the owner sets it: no Plisio payment settles.
-  plisioHeldCapCents: 0
+  tokenSalesEnabled: false
 };
 
 // [key, label, min, max, unit] for the numeric settings form. Money is entered in dollars or
@@ -87,8 +84,7 @@ const NUMERIC = [
   ['delayThresholdCents', 'Delay grants from', 100, 10000000, 'usd'],
   ['delayHours', 'Delay length', 24, 168, 'hours'],
   ['mfaWindowMinutes', 'Minutes a two-step code stays valid', 1, 30, 'minutes'],
-  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd'],
-  ['plisioHeldCapCents', 'Plisio: most settled money left at Plisio', 0, 10000000, 'usd']
+  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd']
 ];
 
 function ensure(db) {
@@ -120,7 +116,7 @@ function launchChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['reserves', 'Settled money covers every obligation plus the reserve', require('./economy').position(db).healthy],
     ['payments', 'A payment provider is connected with live credentials', providers.liveProviderConfigured()],
-    ['payouts', 'Withdrawals can be paid: manual USDT payouts are on with on-chain checks (PAYOUTS_MANUAL_USDT, ETH_RPC_URL, PAYOUT_FROM_ADDRESS), manual Bitcoin payouts are on with on-chain checks (PAYOUTS_MANUAL_BTC, BTC_API_URL, BTC_API_URL_2, PAYOUT_BTC_FROM_ADDRESSES), or a payout provider is connected', providers.payoutProviderConfigured()],
+    ['payouts', 'Withdrawals can be paid: manual USDT payouts are on with on-chain checks (PAYOUTS_MANUAL_USDT, ETH_RPC_URL, PAYOUT_FROM_ADDRESS), manual Bitcoin payouts are on with on-chain checks (PAYOUTS_MANUAL_BTC, BTC_API_URL, BTC_API_URL_2, PAYOUT_BTC_FROM_ADDRESSES), or automatic payouts are set up on mainnet (AUTO_PAYOUTS and the payout signer)', providers.payoutProviderConfigured()],
     ['countries', 'At least one country allows cash play (Admin → Countries)', anyCashCountry(db)],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
@@ -139,10 +135,9 @@ function tokenSalesChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['countries', 'At least one country allows buying Tokens (Admin → Countries)', (() => { try { return require('./countries').anyCountryFor(db, 'token_purchase'); } catch { return false; } })()],
     ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
-    // A Plisio payment only becomes usable cash-match money once it settles, and it settles only
-    // within this limit (lib/plisio.js settleWaiting): at $0 bought Tokens would never clear
-    // unless business funds already cover them.
-    ['plisio_settlement', 'Plisio settlement limit is set above $0 (Holds and reserves → "Plisio: most settled money left at Plisio")', !require('./plisio').live() || Number(s.plisioHeldCapCents) > 0],
+    // A NOWPayments payment settles once its payout to TokenBlox's wallet is checked on the
+    // blockchain (lib/nowpayments.js): the wallets it pays must be known.
+    ['nowpayments_wallets', 'NOWPayments payout wallets are set and valid for every coin offered (BTC, USDT ERC-20, Solana)', !require('./nowpayments').live() || !require('./nowpayments').walletProblem()],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
   ].map(([key, label, ok]) => ({ key, label, ok }));
@@ -337,8 +332,8 @@ function tellRecipient(db, record, step, extra = '') {
   const href = adj ? '/wallet/adjustments/' + adj[1] : '/wallet';
   const what = grantValue(record);
   const texts = {
-    waiting: ['Credit pending', what + ' will be added after a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
-    waiting_approval: ['Credit waiting for approval', what + ' needs an independent approval and a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
+    waiting: ['Credit pending', what + ' is pending and will be added from ' + record.executeAfter + ' at the earliest. It has not been added yet; you will be told when it is.'],
+    waiting_approval: ['Credit pending', what + ' is pending and will be added from ' + record.executeAfter + ' at the earliest. It has not been added yet; you will be told when it is.'],
     approved: ['Credit approved', what + ' was approved and will be added from ' + record.executeAfter + '. It has not been added yet.'],
     cancelled: ['Credit cancelled', 'The pending credit of ' + what + ' was cancelled and will not be added.' + extra],
     failed: ['Credit not completed', 'The pending credit of ' + what + ' could not be completed, so nothing was added.' + extra]

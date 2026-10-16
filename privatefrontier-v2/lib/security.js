@@ -310,6 +310,11 @@ function alertOwners(db, event) {
 // creates the file (useKeyFile, called from server.js before the database is first loaded).
 // There is no temporary key: without a permanent one nothing is sealed or verified, because
 // seals made with a throw-away key could never be checked later and would all look edited.
+// The key is never replaced: a new key file is made only for data that was never sealed. When
+// db.json already holds sealed entries and no key is found (LEDGER_SECRET removed, or the key file
+// lost), no new key is made (it would make every seal, two-step secret and stored gift card code
+// unreadable): the key must be restored. LEDGER_SECRET set to anything other than an existing
+// data/ledger.key is reported at start (keyFileMismatch).
 let ledgerKey = null;
 let keyFileAllowed = false;
 let keySource = 'none';
@@ -322,6 +327,7 @@ function getLedgerKey() {
     try {
       const file = keyFile();
       if (fs.existsSync(file)) ledgerKey = fs.readFileSync(file, 'utf8').trim();
+      else if (sealedDataExists()) { keySource = 'missing'; return null; }
       else { fs.mkdirSync(path.dirname(file), { recursive: true }); ledgerKey = crypto.randomBytes(32).toString('hex'); fs.writeFileSync(file, ledgerKey, { mode: 0o600 }); }
       keySource = 'file';
       if (ledgerKey) return ledgerKey;
@@ -331,6 +337,16 @@ function getLedgerKey() {
   return null;
 }
 function ledgerKeySource() { getLedgerKey(); return keySource; }
+// db.json already holds entries sealed with a key (so a new key must never be made for it).
+function sealedDataExists() {
+  try { return /"seal":"[0-9a-f]{16}/.test(fs.readFileSync(path.join(require('./store').DATA_DIR, 'db.json'), 'utf8')); } catch { return false; }
+}
+// LEDGER_SECRET is in use and data/ledger.key also exists with another value: one of them is not
+// the key the ledger was sealed with (nothing is changed; the owner restores the right one).
+function keyFileMismatch() {
+  if (getLedgerKey() === null || keySource !== 'env') return false;
+  try { const file = keyFile(); return fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim() !== ledgerKey; } catch { return false; }
+}
 function hasPermanentKey() { return Boolean(getLedgerKey()); }
 // A separate key for another purpose (for example encrypting two-step secrets), derived from
 // the permanent ledger key. The ledger key itself is never changed or exposed.
@@ -491,7 +507,10 @@ function integrityCheck(db, nowMs = Date.now()) {
   const add = (key, severity, text) => issues.push({ key, severity, text });
   // Without the permanent key the seals cannot be checked: say so instead of calling every
   // transaction edited.
-  if (!hasPermanentKey()) add('ledger_key_unavailable', 'high', 'The ledger seal key (LEDGER_SECRET or data/ledger.key) could not be loaded, so transactions are neither sealed nor checked.');
+  if (!hasPermanentKey()) {
+    if (keySource === 'missing') add('ledger_key_unavailable', 'critical', 'The ledger seal key is missing (LEDGER_SECRET is not set and data/ledger.key is gone) but the data was sealed with it. Restore the original key as LEDGER_SECRET; never set a new one. Nothing is sealed or checked until then.');
+    else add('ledger_key_unavailable', 'high', 'The ledger seal key (LEDGER_SECRET or data/ledger.key) could not be loaded, so transactions are neither sealed nor checked.');
+  }
   else {
     const seal = verifyLedger(db);
     if (!seal.ok) issues.push({ key: 'ledger_tampered', severity: 'critical', text: seal.reason, ...(seal.head ? { head: true } : {}) });
@@ -909,6 +928,6 @@ module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, currentTask, abandonedCount, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, backupFileCount, backupManifestFor: manifestFor, readBackupManifest, restoreBackupFiles, BACKUP_FILE_DIRS, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, acceptLedgerHead, resealLedger, resealAllowed, derivedKey,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, keyFileMismatch, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, acceptLedgerHead, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

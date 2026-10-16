@@ -998,7 +998,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await request('GET', '/matches', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
   await request('GET', '/matches', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { acceptFinal: '1', username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
-  if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
+  if (tipSameNet.status !== 400 || !/Tips between these accounts are not allowed/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
   // Owner decision (October 2026): a tip needs the "tips are final, no refunds" agreement.
   const tipNoAgree = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
@@ -1617,7 +1617,7 @@ async function page(who, pathname, expected = 200, check = null) {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const store = () => readLive().giftShop;
     const steam = store().cards.find((c) => c.name === 'Steam Wallet ($20)');
-    await page('player', '/gift-cards', 200, (r) => { assert.ok(r.body.includes('UNLOCKED BALANCE') && r.body.includes('Newly added') && r.body.includes('Most purchased') && r.body.includes('View all'), 'the store shows the balance and rows'); });
+    await page('player', '/gift-cards', 200, (r) => { assert.ok(r.body.includes('AVAILABLE TOKENS') && r.body.includes('Newly added') && r.body.includes('Most purchased') && r.body.includes('View all'), 'the store shows the balance and rows'); });
     // Layout: cards on the left, balance / country / categories in a right column; a category link
     // is marked as the current one and a search stays inside it.
     await page('player', '/gift-cards?category=gaming', 200, (r) => {
@@ -1648,7 +1648,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (JSON.stringify(readLive()).includes('PREVIEW-STEAM-0002')) problems.push('gift card codes must be stored encrypted');
     // The mod has only legacy (frozen) Tokens: no gift cards. (Jinx is stopped earlier: no Roblox yet.)
     const poor = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'mod', form: { requestKey: 'site-smoke-steam-2' } });
-    if (!/unlocked/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
+    if (!/available Tokens/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
     // A starter card whose region staff have not confirmed: not for sale, and no codes can be added.
     const out = store().cards.find((c) => c.name === 'Fortnite V-Bucks (2,800)');
     if (out.where.length || out.regionConfirmedAt) problems.push('starter cards do not claim a region nobody checked');
@@ -1691,7 +1691,7 @@ async function page(who, pathname, expected = 200, check = null) {
       const us = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
       await resWait('US');
       if (resNow()?.code !== 'US' || !resNow()?.auto) problems.push('an automatic country follows the connection: ' + JSON.stringify(resNow()));
-      if (!us.body.includes('Your country changed recently')) problems.push('a change of country is shown as unverified');
+      if (!us.body.includes('We can’t confirm your country yet, so cards limited to certain countries are paused')) problems.push('a change of country is shown as unverified');
       const usBuy = await seaBuy(edge('US'), 'sea-us');
       if (!/could%20not%20confirm/.test(usBuy.headers.location || '')) problems.push('a recent country change must not unlock restricted cards: ' + usBuy.headers.location);
       // Admin rules: product type Gaming blocked in Singapore.

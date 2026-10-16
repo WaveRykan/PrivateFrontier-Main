@@ -15,7 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsollaHistory', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'autoPayout', 'xsollaHistory', 'bonusSwitch', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
 const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
@@ -303,6 +303,20 @@ async function runChild(name) {
     // Xsolla was removed (October 2026). Orders, payment events, ledger and journal entries it made
     // before stay valid: they commit to PostgreSQL, read back unchanged and pass every check. No new
     // Xsolla order can be made, and a later Xsolla event never moves anything.
+    // The owner's Bonus Tokens switch is a finance setting: committed to PostgreSQL with it.
+    bonusSwitch() {
+      const db = baseDb(), promo = require('../lib/promo');
+      assert.equal(fsx.init(db), 'in sync');
+      const stored = () => rawOk(fsx, "SELECT data->'bonusTokens'->>'enabled' AS on FROM fin_records WHERE kind = 'settings' AND id = 'finance'")[0]?.on ?? null;
+      const owner = db.users.find((u) => u.id === 'usr_09');
+      assert.equal(promo.featureOn(db), false, 'off by default');
+      assert.ok(promo.setFeature(db, owner, true, 'Spring promotion').ok); fsx.commit(db);
+      assert.equal(stored(), 'true', 'ON is stored in PostgreSQL');
+      assert.ok(promo.setFeature(db, owner, false, 'Promotion over').ok); fsx.commit(db);
+      assert.equal(stored(), 'false', 'OFF is stored in PostgreSQL');
+      assert.ok(promo.setFeature(db, db.users[0], true, 'not the owner').error, 'only the owner');
+      assert.deepEqual(fsx.integrityIssues(db), []);
+    },
     xsollaHistory() {
       const db = baseDb();
       assert.equal(fsx.init(db), 'in sync');
@@ -513,6 +527,58 @@ async function runChild(name) {
       let out;
       try { fsx.commit(db); out = { ok: true }; } catch (e) { out = { ok: false, error: e.message }; }
       process.stdout.write(JSON.stringify(out) + '\n');
+    },
+    // An automatic USDT payout (lib/autoPayout.js) with the real payout signer process and the local
+    // chain stand-in, every save committed to PostgreSQL: the withdrawal, its journal entries and
+    // its automatic payout record pass the database's rules, and a second booking is refused.
+    async autoPayout() {
+      const SIGNER_DIR = path.join(APP, '..', 'privatefrontier-signer');
+      if (!fs.existsSync(path.join(SIGNER_DIR, 'node_modules', '@noble', 'curves'))) {
+        if (process.env.CI || process.env.FINANCE_PG_REQUIRED === '1') throw new Error('the payout signer\'s packages are not installed (cd privatefrontier-signer && npm install)');
+        console.log('  autoPayout: skipped (the payout signer\'s packages are not installed)'); return;
+      }
+      const H = require(path.join(SIGNER_DIR, 'test', 'helpers', 'harness'));
+      const { secp256k1 } = require(path.join(SIGNER_DIR, 'node_modules', '@noble', 'curves', 'secp256k1'));
+      const w = await H.world({ chains: ['eth'], over: { SIGNER_SANCTIONS_MAX_AGE_HOURS: '168' } });
+      const signer = await H.spawnSigner(w.env);
+      try {
+        const HOT = (await H.call(signer.base, w.secret, 'GET', '/v1/health')).json.wallets;
+        w.ethereum.fundEth(HOT.eth, 10n ** 18n); w.ethereum.mint(HOT.eth, 100000000n);
+        Object.assign(process.env, { TOKENBLOX_SANDBOX: '1', PF_QUIET_SECURITY_LOG: '1', SANCTIONS_CACHE_FILE: path.join(process.env.PG_SMOKE_ROOT, 'sanctions-' + process.pid + '.json'), AUTO_PAYOUTS: '1', AUTO_PAYOUT_NETWORK: 'regtest', SIGNER_URL: signer.base, SIGNER_API_SECRET: w.secret, AUTO_PAYOUT_ETH_RPC_URL: w.net.url + '/eth', AUTO_PAYOUT_ETH_RPC_URL_2: w.net.url + '/eth2', AUTO_PAYOUT_ETH_CHAIN_ID: '31337', AUTO_PAYOUT_USDT_CONTRACT: w.ethereum.contract, AUTO_PAYOUT_ETH_ADDRESS: HOT.eth, AUTO_PAYOUT_PRICE_TEST_BASE: w.net.url + '/price', SANCTIONS_LIST_URL: w.net.url + '/sanctions.csv' });
+        const ap = require('../lib/autoPayout'), terms = require('../lib/terms');
+        assert.equal(ap.setupProblem(), '');
+        const db = baseDb();
+        db.settings.countries = { byCountry: { US: { withdrawal: true } }, unknownSite: true };
+        for (const u of db.users) { u.residency = { code: 'US', setAt: new Date(Date.now() - 60 * 86400000).toISOString() }; u.connections = { roblox: { connected: true, userId: '7' + u.id.slice(-2), username: u.username + 'RBX' } }; terms.accept(db, u, 'withdrawals', null); }
+        assert.equal(fsx.init(db), 'in sync');
+        const step = (what) => { try { fsx.commit(db); } catch (e) { throw new Error(what + ': ' + e.message); } assert.deepEqual(fsx.integrityIssues(db), [], what); };
+        journal.post(db, { kind: 'test_setup', idemKey: 'test:autopayout', refs: {}, lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 50000 }, { account: 'player:usr_01:cash:available', currency: 'USD', amount: -5000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -45000 }] });
+        step('Real Money for the player');
+        const alpha = require(path.join(SIGNER_DIR, 'src', 'eth')).addressOf(Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true)));
+        assert.ok(cash.setPayoutDestination(db, db.users[0], { provider: 'manual_usdt', label: 'USDT', account: alpha }).ok);
+        const wd = cash.requestWithdrawal(db, db.users[0], 2000, { requestKey: 'k_pg_auto' }).withdrawal;
+        assert.equal(wd.status, 'approved'); step('withdrawal approved by the existing rules');
+        assert.ok(ap.switchOn(db, db.users.find((u) => u.id === 'usr_09'), 'PostgreSQL automatic payout test').ok); step('switched on');
+        let clock = Date.now(); const saves = [];
+        const run = () => ap.run(() => db, (d) => { fsx.commit(d); saves.push(d.finance.withdrawals[0].status); }, { nowMs: clock, signerTestNow: clock, forceBalances: true });
+        await run();
+        assert.equal(wd.status, 'processing', 'signed and broadcast; the money is in payout:in_flight');
+        assert.ok(saves.includes('processing'));
+        w.ethereum.mine(12); clock += 60000; await run();
+        assert.equal(wd.status, 'completed', 'paid after 12 confirmations');
+        assert.deepEqual(fsx.integrityIssues(db), [], 'PostgreSQL agrees with the website after the payout');
+        const stored = rawOk(fsx, "SELECT data FROM fin_records WHERE kind = 'withdrawals' AND id = $1", [wd.id])[0].data;
+        assert.equal(stored.status, 'completed'); assert.equal(stored.autoPayout.state, 'paid'); assert.equal(stored.payoutRef, wd.autoPayout.txid);
+        assert.ok(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_journal WHERE raw->>'idemKey' LIKE $1", ['wdr:' + wd.id + ':%'])[0].n) >= 2, 'the payout\'s journal entries are in PostgreSQL');
+        assert.equal(journal.balance(db, 'payout:in_flight'), 0);
+        // Booking the same payout again is refused (idempotency key), on the website and in PostgreSQL.
+        const again = cash.applyPayoutResult(db, wd, 'paid', 'auto', { payoutRef: wd.autoPayout.txid });
+        assert.equal(again.noop, true, 'a second booking changes nothing: ' + JSON.stringify(again));
+        const dupe = fsx.raw("INSERT INTO fin_records (kind, id, data) VALUES ('withdrawals', 'wd_dupe', $1)", [{ userId: 'usr_01', requestKey: 'k_pg_auto' }]);
+        assert.ok(dupe.error, 'PostgreSQL refuses a second withdrawal with the same request key');
+        step('nothing booked twice');
+        console.log('  autoPayout: an automatic USDT payout committed to PostgreSQL at every step (' + saves.length + ' saves)');
+      } finally { await signer.stop(); w.net.server.close(); }
     },
     raceCheck() {
       // Whatever was imported first, the purchased Tokens were spent exactly once.

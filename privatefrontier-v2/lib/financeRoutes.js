@@ -87,6 +87,15 @@ async function handle(ctx) {
   const body = await parseBody(req);
   const owner = roles.isOwner(auth.user);
 
+  // Automatic payouts: the emergency stop needs no code (stopping is always safe), for the owner or
+  // a withdrawal reviewer (lib/autoPayout.js). It takes effect at once on the website; the payout
+  // signer is told on the next run.
+  if (pathname === '/admin/finance/auto-payouts/stop') {
+    const r = require('./autoPayout').stop(db, auth.user, body.reason);
+    if (!r.error) { saveDb(db); require('./autoPayout').kick(); }
+    return back(r.error || 'Automatic payouts are stopped. Nothing new is signed; payouts already sent are still checked.', '#auto-payouts');
+  }
+
   // Everything below changes money: a fresh code is required (owner and finance reviewers).
   const s = fa.settings(db);
   if (!mfa.enabled(auth.user)) return back('Set up two-step codes first.', '#mfa');
@@ -136,18 +145,49 @@ async function handle(ctx) {
   }
   if (!owner) return back('Only the owner can change finance.');
 
-  // Plisio settlement: record a refund made by hand in Plisio, record an unclear fee, confirm a
-  // withdrawal of unsettled money, or let a set-aside payment try again.
-  const pSettle = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|withdrawn|allow|returned)$/);
-  if (pSettle) {
-    const plisio = require('./plisio'), [, oid, act] = pSettle;
-    const r = act === 'refund' ? plisio.recordManualRefund(db, auth.user, oid, body.reason)
-      : act === 'fee' ? plisio.resolveFee(db, auth.user, oid, body.fee, body.reason)
-        : act === 'returned' ? plisio.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
-          : plisio.confirmSettlement(db, auth.user, oid, act, body.reason);
+  // Automatic payouts (owner + fresh two-step code, checked above).
+  if (pathname === '/admin/finance/auto-payouts/start') {
+    const ap = require('./autoPayout'), r = ap.switchOn(db, auth.user, body.reason);
+    if (!r.error) { saveDb(db); ap.kick(); }
+    return back(r.error || 'Automatic payouts are on. Approved USDT and Bitcoin withdrawals are sent within a minute.', '#auto-payouts');
+  }
+  const aPay = pathname.match(/^\/admin\/finance\/auto-payouts\/(wdr_[a-f0-9]{16})\/(cancel|return)$/);
+  if (aPay) {
+    const ap = require('./autoPayout'), [, wid, act] = aPay;
+    const r = act === 'cancel' ? ap.cancel(db, auth.user, wid, body.reason) : ap.returnToPlayer(db, auth.user, wid, body.reason);
+    if (!r.error) { saveDb(db); ap.kick(); }
+    const done = { cancel: 'Cancellation requested: a transaction using the same ' + (r.withdrawal?.autoPayout?.chain === 'btc' ? 'coins' : 'nonce') + ' is signed and sent within a minute. If the payout is confirmed first, it stays paid.', return: 'The money is back in the player\'s Real Money.' }[act];
+    return back(r.error || done, '#auto-payouts');
+  }
+
+  // NOWPayments: record a refund made by hand, record an unclear fee, confirm a payment reached the
+  // wallet, let a set-aside payment be checked again, record money owed back as returned, or add a
+  // payment id whose notification never arrived.
+  const npAct = pathname.match(/^\/admin\/finance\/nowpayments\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|received|allow|returned|payment|hold-credit|hold-refuse)$/);
+  if (npAct) {
+    const np = require('./nowpayments'), [, oid, act] = npAct;
+    const r = act === 'refund' ? np.recordManualRefund(db, auth.user, oid, body.reason)
+      : act === 'fee' ? np.resolveFee(db, auth.user, oid, body.fee, body.reason)
+        : act === 'received' ? np.confirmReceived(db, auth.user, oid, body.txid, body.reason)
+          : act === 'returned' ? np.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
+            : act === 'payment' ? np.addPaymentId(db, auth.user, oid, body.paymentId, body.reason)
+              : act === 'hold-credit' || act === 'hold-refuse' ? np.decideHeld(db, auth.user, oid, act === 'hold-credit' ? 'credit' : 'refuse', body.reason, Date.now(), { paymentId: body.paymentId, amount: body.amount })
+              : np.allowAgain(db, auth.user, oid, body.reason);
     if (!r.error) saveDb(db);
-    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', withdrawn: 'Confirmed. The payment can settle without the balance check.', allow: 'That payment may settle again.', returned: 'Recorded as returned. It is no longer taken out of Plisio\'s balance in the settlement check.' }[act];
-    return back(r.error || done, act === 'returned' ? '#plisio-owed' : '#plisio-settlement');
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', received: 'Confirmed. The payment settles on the next check.', allow: 'That payment is checked again.', returned: 'Recorded as returned.', payment: 'Added. The payment is checked with NOWPayments within two minutes.', 'hold-credit': 'Credit requested: NOWPayments is asked again within two minutes; the Tokens are added only if the payment is still finished and unchanged.', 'hold-refuse': 'Refused: no Tokens were added, and what arrived is recorded as owed back to the payer.' }[act];
+    return back(r.error || done, act === 'returned' ? '#nowpayments-owed' : act === 'payment' ? '#nowpayments-open' : act.startsWith('hold-') ? '#nowpayments-held' : '#nowpayments');
+  }
+  // Plisio history (Plisio was removed, October 2026; lib/plisioHistory.js, no Plisio calls).
+  const pHist = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|settle|returned)$/);
+  if (pHist) {
+    const ph = require('./plisioHistory'), [, oid, act] = pHist;
+    const r = act === 'refund' ? ph.recordManualRefund(db, auth.user, oid, body.reason)
+      : act === 'fee' ? ph.resolveFee(db, auth.user, oid, body.fee, body.reason)
+        : act === 'returned' ? ph.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
+          : ph.settleWithdrawn(db, auth.user, oid, body.reason);
+    if (!r.error) saveDb(db);
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now be settled.', settle: 'Settled.', returned: 'Recorded as returned.' }[act];
+    return back(r.error || done, '#plisio-history');
   }
 
   // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
@@ -182,6 +222,12 @@ async function handle(ctx) {
 
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
+  // The owner's ON/OFF switch for Bonus Tokens as a customer feature (audited in lib/promo.js).
+  if (pathname === '/admin/finance/bonus-tokens') {
+    const r = require('./promo').setFeature(db, auth.user, body.enabled === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return (redirect(res, '/admin/finance/players?msg=' + encodeURIComponent(r.error || 'Bonus Tokens are now ' + (r.state.enabled ? 'ON' : 'OFF') + ' for customers.') + '#bonus-feature'), true);
+  }
   if (pathname === '/admin/finance/promo') {
     const r = require('./promo').saveSettings(db, auth.user, body);
     if (!r.error) saveDb(db);
@@ -289,16 +335,17 @@ async function handle(ctx) {
   }
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
-    // Business deposits use a provider that takes any amount: Plisio when the owner picked a coin
-    // ("plisio:USDT" / "plisio:BTC"), else the first other connected provider.
+    // Business deposits use a provider that takes any amount: NOWPayments when the owner picked a
+    // coin ("nowpayments:USDT" / "nowpayments:BTC"), else the first other connected provider.
     const [picked, coin] = String(body.provider || '').split(':');
-    const providerName = picked === 'plisio' ? 'plisio' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
+    const providerName = picked === 'nowpayments' ? 'nowpayments' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'nowpayments').find((k) => require('./payments').provider(k)) || '';
     const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, coin: coin || null, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);
     return redirect(res, r.url), true;
   }
-  // Plisio payments are refunded by hand in Plisio and recorded with /admin/finance/plisio/orders/:id/refund.
+  // Crypto payments are refunded by hand from the wallet and recorded with
+  // /admin/finance/nowpayments/orders/:id/refund (Plisio's: /admin/finance/plisio/orders/:id/refund).
   // (The provider refund queue here was PayDo's; PayDo was removed in October 2026.)
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {

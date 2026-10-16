@@ -4,9 +4,11 @@
 //   POST /wallet/buy                       creates an order and sends the player to the provider
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
 //   GET  /wallet/adjustments/:id           the player's own balance correction and its appeal
-//   POST /api/payments/webhook/plisio      Plisio status callbacks (hash-checked hints; lib/plisio.js
-//                                          confirms each payment through Plisio's API before crediting)
-//   GET  /wallet/orders/:id/pay            creates the Plisio invoice and opens Plisio's page
+//   POST /api/payments/webhook/nowpayments NOWPayments notifications (signature-checked hints;
+//                                          lib/nowpayments.js confirms each payment through
+//                                          NOWPayments' API before crediting)
+//   GET  /wallet/orders/:id/pay            creates the NOWPayments invoice and shows the order page
+//                                          with the price and fees; again, opens NOWPayments' page
 //   POST /wallet/orders/:id/cancel         the player gives up on a payment and can start again
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
@@ -25,7 +27,7 @@ function checkoutGate(db, user, nowMs = Date.now()) {
   if (playersInFlight.has(user.id)) return 'Your payment page is being prepared. Try again in a moment.';
   if (invoiceInFlight.size >= CHECKOUT_PARALLEL) return 'Many payments are being started right now. Nothing was charged. Try again in a few seconds.';
   const opened = (db.finance?.orders || []).filter((o) => o.userId === user.id && o.checkoutStartedAt && nowMs - Date.parse(o.checkoutStartedAt) < BURST_MS).map((o) => Date.parse(o.checkoutStartedAt));
-  if (opened.length >= BURST_COUNT) { const wait = Math.ceil((Math.max(...opened) + BURST_GAP_MS - nowMs) / 1000); if (wait > 0) return 'You opened many payment pages in a short time. Nothing was charged. Wait ' + wait + ' seconds before opening another one.'; }
+  if (opened.length >= BURST_COUNT) { const wait = Math.ceil((Math.max(...opened) + BURST_GAP_MS - nowMs) / 1000); if (wait > 0) return 'Please wait ' + wait + ' seconds before opening another payment page. Nothing was charged.'; }
   return '';
 }
 
@@ -33,10 +35,11 @@ async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
 
   const hook = pathname.match(/^\/api\/payments\/webhook\/([a-z0-9_-]{2,30})$/);
-  // Plisio: the callback is checked (verify_hash) and recorded; nothing is credited here.
-  if (hook && req.method === 'POST' && hook[1] === 'plisio') {
+  // NOWPayments: the notification is checked (x-nowpayments-sig) and recorded; nothing is
+  // credited here. (Plisio's old address is not a provider any more and answers 404 below.)
+  if (hook && req.method === 'POST' && hook[1] === 'nowpayments') {
     const raw = await readRawBody(req);
-    const r = require('./plisio').receiveCallback(db, raw, req.headers, require('./security').clientIp(req));
+    const r = require('./nowpayments').receiveIpn(db, raw, req.headers, require('./security').clientIp(req));
     if (r.save) saveDb(db);
     res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(r.status === 200 ? 'OK' : r.message);
@@ -60,13 +63,13 @@ async function handle(ctx) {
     if (req.method === 'GET') return redirect(res, popup('', /^pkg_[A-Za-z0-9_]{1,40}$/.test(url.searchParams.get('package') || '') ? url.searchParams.get('package') : '')), true;
     if (req.method !== 'POST') return false;
     const body = await parseBody(req);
-    // "plisio:BTC" / "plisio:USDT": the Crypto option and the coin the player picked.
+    // "nowpayments:BTC" / "nowpayments:USDT": the Crypto option and the coin the player picked.
     const [providerName, coin] = String(body.provider || '').split(':');
-    // The owner's Plisio live test is the one purchase allowed while Token sales are closed
-    // (lib/plisio.js ownerBypass: owner only, PLISIO_OWNER_TEST on, not paused). Public Plisio
-    // (PLISIO_PUBLIC) is a provider like any other: it needs Token sales on. createOrder checks
-    // the same rules again.
-    const ownerTest = providerName === 'plisio' && require('./plisio').ownerBypass(db, auth.user);
+    // The owner's NOWPayments live test is the one purchase allowed while Token sales are closed
+    // (lib/nowpayments.js ownerBypass: owner only, NOWPAYMENTS_OWNER_TEST on, not paused). Public
+    // NOWPayments (NOWPAYMENTS_PUBLIC) is a provider like any other: it needs Token sales on.
+    // createOrder checks the same rules again.
+    const ownerTest = providerName === 'nowpayments' && require('./nowpayments').ownerBypass(db, auth.user);
     if (!open && !ownerTest) return redirect(res, popup('Buying Tokens is not available yet. Nothing was charged.')), true;
     const blocked = countryBlock(db, req, auth.user, body.kind === 'giftcard' ? 'giftcard_purchase' : 'token_purchase');
     if (blocked) return redirect(res, popup(blocked)), true;
@@ -126,7 +129,7 @@ async function handle(ctx) {
     return redirect(res, '/wallet?buy=1&msg=' + encodeURIComponent(msg)), true;
   }
 
-  // Checkout: the provider's payment page (a Plisio invoice) is created here, on a GET, because
+  // Checkout: the provider's payment page (a NOWPayments invoice) is created here, on a GET, because
   // POST handlers never wait for the network. One invoice per order: a second visit reuses it.
   const payView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})\/pay$/);
   if (payView && req.method === 'GET') {
@@ -137,15 +140,15 @@ async function handle(ctx) {
     const fresh = () => { const live = require('./store').loadDb(); return { live, o: (live.finance?.orders || []).find((x) => x.id === order.id) }; };
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
     // Checkout never opens while Token sales are off (switched off or paused after the order was made).
-    const plisio = require('./plisio');
-    const ownerTest = order.provider === 'plisio' && plisio.ownerBypass(db, auth.user);
+    const np = require('./nowpayments');
+    const ownerTest = order.provider === 'nowpayments' && np.ownerBypass(db, auth.user);
     if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db) && !ownerTest) return back('Buying Tokens is paused right now. Nothing was charged.');
     if (order.status === 'created' && order.abandonedAt) return back('You cancelled this payment. Start a new one from the wallet.');
     // Before asking a provider for a new payment page: pace it (checkoutGate), then mark the order
     // as opened and save that first, so it is never cancelled as unopened while the provider may
     // already hold an invoice for it. Afterwards the page is shown only if the order still waits.
     // Card providers (lib/cardRisk.js) also have card-testing limits per player, sign-in, network
-    // and risk signals; crypto (Plisio) only has the pacing above.
+    // and risk signals; crypto (NOWPayments) only has the pacing above.
     const card = cardRisk.isCardProvider(order.provider);
     const marks = card ? cardRisk.marksFor(req, auth) : {};
     const startCheckout = async () => {
@@ -171,33 +174,50 @@ async function handle(ctx) {
     };
     const endCheckout = () => { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); };
     const stillWaiting = (o) => o && o.status === 'created' && !o.abandonedAt;
-    if (order.provider === 'plisio' && order.status === 'created') {
-      // Plisio: one invoice per order (reused while it has not expired), created here on a GET.
-      // Checked again now: Plisio switched off, money paused, or (Tokens) not allowed any more.
-      if (!plisio.allowedFor(db, auth.user, order.kind)) return back('Crypto payments are not available right now. Nothing was charged.');
-      const live = plisio.openInvoice(order);
-      if (live) return redirect(res, live), true;
-      if (order.plisio?.txnId) return back('This crypto invoice has expired. Nothing more can be paid on it; start a new purchase from the wallet.');
+    if (order.provider === 'nowpayments' && order.status === 'created') {
+      // NOWPayments: one invoice per order (reused for an hour), created here on a GET. Checked
+      // again now: NOWPayments switched off, money paused, or (Tokens) not allowed any more.
+      if (!np.allowedFor(db, auth.user, order.kind)) return back('Crypto payments are not available right now. Nothing was charged.');
+      const live = np.openInvoice(order);
+      if (live) {
+        // NOWPayments freezes the rate when the payment is made on its page, seconds from now: its
+        // estimate taken here is the price each payment is checked against (np.priceReference).
+        const again = process.env.NODE_ENV !== 'production' && Number(process.env.PF_TEST_NP_REESTIMATE_MS) >= 0 && process.env.PF_TEST_NP_REESTIMATE_MS !== '' ? Number(process.env.PF_TEST_NP_REESTIMATE_MS) : 20000;
+        if (Date.now() - np.lastEstimateAt(order) > again) {
+          const e = await np.checkoutEstimate(order);
+          if (e) await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (o && o.nowpayments?.invoiceId === order.nowpayments.invoiceId) { np.addEstimate(o, e); saveDb(d); } });
+        }
+        return redirect(res, live), true;
+      }
+      if (order.nowpayments?.invoiceId) return back('This crypto invoice can no longer be opened from here. A payment you already sent on it is still checked and added once NOWPayments confirms it; to pay again, start a new purchase from the wallet.');
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
+      const k = np.coin(order.cryptoCoin);
+      // NOWPayments' minimum for the coin: read now if it is not known (a GET may wait for the network).
+      let min = np.knownMinimum(k?.id);
+      if (k && min === null) { try { min = await np.refreshMinimum(k.id); } catch { min = null; } }
+      if (k && np.belowMinimum(order, min)) return back(np.minimumText(k, min));
       const gate = await startCheckout(); if (gate) return back(gate);
       let r;
-      try { r = await plisio.createInvoice(order, auth.user); } finally { endCheckout(); }
+      try { r = await np.createInvoice(order, auth.user); } finally { endCheckout(); }
       if (r.error) {
-        console.error('[plisio] invoice for ' + order.id + ' failed: ' + r.error);
-        await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.plisioError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
+        console.error('[nowpayments] invoice for ' + order.id + ' failed: ' + r.error);
+        await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.nowpaymentsError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
         return back('The crypto payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.');
       }
       // The invoice is stored even if the order was cancelled meanwhile (so a payment to it would
       // still be recognised), but its page is only opened for an order that still waits.
       const url2 = await require('./security').serialize(async () => {
         const { live: d, o } = fresh(); if (!o) return null;
-        if (!o.plisio?.txnId && o.status === 'created') { o.plisio = r.record; delete o.plisioError; saveDb(d); }
-        return stillWaiting(o) ? plisio.openInvoice(o) : null;
+        if (!o.nowpayments?.invoiceId && o.status === 'created') { o.nowpayments = r.record; delete o.nowpaymentsError; saveDb(d); }
+        return stillWaiting(o) ? np.openInvoice(o) : null;
       });
       if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
-      return redirect(res, url2), true;
+      // The buyer pays every fee: before NOWPayments' page opens, the order page shows the price,
+      // its value in the coin and that NOWPayments' fee and the network fees come on top
+      // ("Continue to NOWPayments" comes back here and opens the invoice).
+      return back('');
     }
-    // An order made with a provider that was removed (Xsolla, PayDo) never opens a payment page again.
+    // An order made with a provider that was removed (Xsolla, PayDo, Plisio) never opens a payment page again.
     if (payments.RETIRED[order.provider]) return back(order.status === 'created' ? payments.discontinued(order) : '');
     return back('');
   }

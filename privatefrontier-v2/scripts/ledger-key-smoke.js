@@ -171,6 +171,38 @@ function noPermanentKey() {
   assert.ok(!fs.existsSync(path.join(box, 'data', 'ledger.key')), 'tools and tests never create a key file');
 }
 
+// The key is never replaced: with sealed data and no key, no new key file is made (the check
+// says to restore it); LEDGER_SECRET different from an existing data/ledger.key is reported.
+function keyNeverReplaced() {
+  const fresh = (prefix) => {
+    const box = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    boxes.push(box);
+    for (const item of ['lib', 'package.json']) fs.cpSync(path.join(APP, item), path.join(box, item), { recursive: true });
+    fs.mkdirSync(path.join(box, 'data'));
+    return box;
+  };
+  const box = fresh('pf-ledger-lost-');
+  fs.writeFileSync(path.join(box, 'data', 'db.json'), JSON.stringify({ ledger: [{ id: 'tx_1', userId: 'usr_1', amountCents: 100, seal: 'abcdef0123456789abcdef0123456789' }] }));
+  const security = require(path.join(box, 'lib', 'security.js'));
+  security.useKeyFile();
+  assert.equal(security.hasPermanentKey(), false, 'sealed data without its key: no key is made');
+  assert.ok(!fs.existsSync(path.join(box, 'data', 'ledger.key')), 'no new key file is written');
+  assert.equal(security.ledgerKeySource(), 'missing');
+  const issue = security.integrityCheck(require(path.join(box, 'lib', 'store.js')).normalizeDb(require(path.join(box, 'lib', 'store.js')).defaultDb())).find((i) => i.key === 'ledger_key_unavailable');
+  assert.ok(issue && issue.severity === 'critical' && /never set a new one/.test(issue.text), 'and the owner is told to restore the original key: ' + JSON.stringify(issue));
+  const box2 = fresh('pf-ledger-mismatch-');
+  fs.writeFileSync(path.join(box2, 'data', 'ledger.key'), 'a'.repeat(64));
+  process.env.LEDGER_SECRET = 'b'.repeat(40);
+  try {
+    const s2 = require(path.join(box2, 'lib', 'security.js'));
+    s2.useKeyFile();
+    assert.equal(s2.ledgerKeySource(), 'env');
+    assert.equal(s2.keyFileMismatch(), true, 'LEDGER_SECRET different from data/ledger.key is reported');
+    fs.writeFileSync(path.join(box2, 'data', 'ledger.key'), 'b'.repeat(40));
+    assert.equal(s2.keyFileMismatch(), false, 'the same value is fine');
+  } finally { delete process.env.LEDGER_SECRET; }
+}
+
 // data/ledger.head only moves forward along the same chain. db.json swapped for an older copy
 // (to undo spending) stays reported after any number of ordinary saves, recorded once, with the
 // automatic pause (the head keeps the departure as `left`); a deliberate reset (Accept ledger)
@@ -261,7 +293,7 @@ function stuckHeadRecovery() {
     assert.equal(count(db, 'ledger_tampered'), 1, 'the first rollback is reported');
     assert.equal(db.settings.maintenance.transactions, true, 'and pauses Token actions');
     assert.equal(tamper(db)?.head, true, 'as a head-only problem: every seal checks out');
-    assert.match(cash.open(db).error || '', /checks its records/, 'real money closes');
+    assert.equal(cash.open(db).reason, 'integrity', 'real money closes');
     assert.throws(() => security.resealLedger(db), /paid Tokens/);
 
     // The owner resumes Token actions; ordinary saves neither re-report nor clear it.
@@ -304,7 +336,7 @@ function stuckHeadRecovery() {
     spend(); const copyC = fs.readFileSync(dbFile); spend();
     swapIn(copyC); db = store.loadDb(); store.saveDb(db);
     assert.equal(count(db, 'ledger_tampered'), 3);
-    assert.match(cash.open(db).error || '', /checks its records/);
+    assert.equal(cash.open(db).reason, 'integrity');
 
     // A broken entry seal is never accepted this way: the head stays as it is.
     const edited = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
@@ -583,6 +615,7 @@ function backupsKeepUploadedFiles() {
 
 (async () => {
   noPermanentKey();
+  keyNeverReplaced();
   swappedLedgerStaysReported();
   stuckHeadRecovery();
   restoreClearsHeadFirst();

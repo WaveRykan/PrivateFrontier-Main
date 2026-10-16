@@ -15,6 +15,20 @@ const tile = (labelText, value, sub = '', tone = '') => `<article class="pfd-til
 function nav(active) {
   return `<nav class="pfd-tabs"><a href="/admin/finance"${active === 'finance' ? ' class="active"' : ''}>Finance overview</a><a href="/admin/finance/players"${active === 'players' ? ' class="active"' : ''}>Players</a></nav>`;
 }
+// The owner's ON/OFF switch for Bonus Tokens as a customer feature, with who holds Bonus Tokens and
+// which Bonus prizes are still promised (both stay as they are when the switch is off).
+function bonusFeaturePanel(db, locked) {
+  const f = promo.featureState(db), list = promo.holders(db), dues = promo.openObligations(db);
+  const by = f.changedBy ? (db.users || []).find((u) => u.id === f.changedBy) : null;
+  const name = (uid) => '@' + ((db.users || []).find((u) => u.id === uid)?.username || uid);
+  const holderRows = list.slice(0, 25).map((h) => `<tr><td><a href="/admin/finance/players/${esc(h.userId)}">${esc(name(h.userId))}</a></td><td>${esc(tokens(h.cents))}</td></tr>`).join('');
+  const dueRows = dues.map((d) => `<tr><td>${esc(d.kind)}</td><td>${esc(d.title || d.id)}${d.userId ? ' · ' + esc(name(d.userId)) : ''}</td><td>${esc(tokens(d.cents))}</td></tr>`).join('');
+  return `<section class="panel" id="bonus-feature"><div class="panel-head"><div><h3>Bonus Tokens · ${f.enabled ? 'ON' : 'OFF'}</h3><span>${f.enabled ? 'Customers see their Bonus Token balances, can spend them where the rules allow, and new Bonus Token prizes can be promised.' : 'Hidden from customer pages; no Bonus spending and no new Bonus Token prizes. Balances, history and restrictions stay as they are, nothing is converted, and prizes already promised are still paid.'} Last change: ${f.changedAt ? when(f.changedAt) + (by ? ' by @' + esc(by.username) : '') + (f.reason ? ' · ' + esc(f.reason) : '') : 'never (off by default)'}.</span></div></div>
+    <div class="panel-body"><form method="post" action="/admin/finance/bonus-tokens" class="fin-inline" data-confirm="${f.enabled ? 'Switch Bonus Tokens OFF for customers? Balances stay; promised prizes are still paid.' : 'Switch Bonus Tokens ON for customers?'}"><input type="hidden" name="enabled" value="${f.enabled ? '0' : '1'}"><input name="reason" minlength="5" maxlength="300" placeholder="Reason (required)" required${locked}><button class="${f.enabled ? 'danger' : 'primary'}" type="submit"${locked}>${f.enabled ? 'Switch OFF' : 'Switch ON'}</button></form>
+    <p class="muted">${esc(String(list.length))} player(s) hold ${esc(tokens(promo.total(db)))} Bonus Tokens · ${esc(String(dues.length))} Bonus prize(s) still promised (${esc(tokens(dues.reduce((s, d) => s + d.cents, 0)))}).</p>
+    ${holderRows ? `<details><summary>Holders${list.length > 25 ? ' (largest 25)' : ''}</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Bonus Tokens</th></tr></thead><tbody>${holderRows}</tbody></table></div></details>` : ''}
+    ${dueRows ? `<details><summary>Prizes still promised</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>What</th><th>Where</th><th>Bonus Tokens</th></tr></thead><tbody>${dueRows}</tbody></table></div></details>` : ''}</div></section>`;
+}
 function promoSettingsForm(db, locked) {
   const s = promo.settings(db);
   return `<form class="panel" method="post" action="/admin/finance/promo" id="bonus-rules">
@@ -39,6 +53,7 @@ function playersPage(db, user, session, { q = '', message = '' } = {}) {
     ${nav('players')}
     <form class="panel pfd-search" method="get" action="/admin/finance/players"><input name="q" value="${esc(q)}" placeholder="Search by name, Discord, Roblox or id" autofocus><button class="primary" type="submit">Search</button></form>
     ${term ? `<section class="panel pfd-results">${rows || '<p class="muted">No player found.</p>'}</section>` : ''}
+    ${bonusFeaturePanel(db, locked)}
     ${promoSettingsForm(db, locked)}
   </main>` });
 }

@@ -1901,7 +1901,7 @@ async function handle(ctx){
     if(robloxLinkMissing(db,joinerPlayerIds))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Link your Roblox account first (Settings → Connections). Every player on your side needs one.')),true;
     if(sharedNetworkConflict(db,sideIds(match,'creator'),joinerPlayerIds)){
       audit(db,{actorUserId:auth.user.id,action:'match_join_blocked_same_network',targetType:'match',targetId:match.id});saveDb(db);
-      return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('You cannot join a match against a player on the same internet connection. If this is a mistake (for example family members), ask staff to allow it.')),true;
+      return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('You can\'t join a match against this player. If you think this is a mistake, contact staff and they can review it.')),true;
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||240)*1000).toISOString();

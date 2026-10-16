@@ -38,6 +38,7 @@ function world() {
   normalizeDb(db);
   db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }] };
   economy.ensureLegacyBaseline(db);
+  db.settings.finance = { ...(db.settings.finance || {}), bonusTokens: { enabled: true } }; // Bonus Tokens switched on (owner switch; off by default)
   return db;
 }
 const U = (db, n) => db.users.find((u) => u.id === 'usr_0' + n);

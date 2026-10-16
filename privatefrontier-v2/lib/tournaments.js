@@ -1129,7 +1129,7 @@ function lateJoinEntrant(db, tournament, user, teamId = '') {
   const waiting = waitingNodes(tournament).filter((n) => !sharedNetwork(db, newIds, entrantPlayerIds(db, tournament, n.winnerEntrantId)));
   if (!waiting.length) {
     audit(db, { actorUserId: user.id, action: 'tournament_late_join_blocked_same_network', targetType: 'tournament', targetId: tournament.id });
-    return { error: 'You cannot be paired with a player on the same internet connection, and every player waiting for an opponent is on yours. If this is a mistake (for example family members), ask staff to allow it.' };
+    return { error: 'You can\'t be paired with any of the players waiting right now. If you think this is a mistake, contact staff and they can review it.' };
   }
   if (type === 'team') { tournament.teamIds.push(entrantId); tournament.playerIds = [...new Set([...tournament.playerIds, ...newIds])]; } else tournament.playerIds.push(user.id);
   // The waiting player with the lowest seed meets the newcomer, so top seeds keep their bye longest.
@@ -1362,7 +1362,7 @@ function fundPrize(db, tournament, actor) {
   if (tournament.prizeType === 'bonus') {
     if (want > 0 && !require('./roles').isOwner(actor)) return { error: 'Only the owner can create Bonus Token prize pools.' };
     const extra = want - Number(tournament.promoCommittedCents || 0);
-    if (extra > 0) { const cap = require('./promo').capProblem(db, extra); if (cap) return { error: cap }; }
+    if (extra > 0) { const cap = require('./promo').promiseProblem(db, extra); if (cap) return { error: cap }; }
     if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed to Bonus Tokens' });
     tournament.promoCommittedCents = want; tournament.prizeFundedCents = 0; tournament.prizeFundedFrom = 'promotional';
     return { ok: true };
@@ -1462,7 +1462,7 @@ function payEntrant(db, tournament, entrant, amountCents, label) {
       // Never paid unbacked or twice: the owner is told and can pay it (payUnpaidPrizes).
       unpaid(paid.error);
       require('./security').logEvent(db, { type: 'prize_unfunded', severity: 'high', detail: paid.refused ? 'Tournament "' + tournament.title + '": a ' + (amount / 100) + ' Token prize could not be paid (' + paid.error.slice(0, 120) + '). It is listed as unpaid on the tournament page.' : 'Tournament "' + tournament.title + '": a ' + (amount / 100) + ' Token prize could not be paid because it was never funded. Fund it in the tournament page.' });
-      notify(db, userId, 'tournament', 'Prize waiting', 'Your ' + (amount / 100) + ' Token prize from ' + tournament.title + ' is waiting for TokenBlox to fund it.', '/tournaments/' + tournament.id);
+      notify(db, userId, 'tournament', 'Prize waiting', 'Your ' + (amount / 100) + ' Token prize from ' + tournament.title + ' is being processed. You will be told when it is added to your wallet.', '/tournaments/' + tournament.id);
       continue;
     }
     tournament.prizeTransactionIds.push(paid.transaction.id);

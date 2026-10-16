@@ -84,10 +84,13 @@ async function fetchEvidence(txHash, url = rpcUrl()) {
 }
 
 // { state: 'verified' | 'pending' | 'rejected' | 'error', reason, detail }
-function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddress(), minConf = minConfirmations() }) {
+// chainId and contract default to Ethereum mainnet and its USDT contract; only the automatic payout
+// payouts (lib/autoPayout.js) pass their chain and token (a test chain and token on a test network).
+function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddress(), minConf = minConfirmations(), chainId = MAINNET, contract = USDT_CONTRACT }) {
   if (!from) return { state: 'error', reason: 'PAYOUT_FROM_ADDRESS is not set, so the sender cannot be checked.' };
   minConf = Math.max(MIN_CONFIRMATIONS, Number(minConf) || 0);
-  if (!ev || String(ev.chainId).toLowerCase() !== MAINNET) return { state: 'error', reason: 'ETH_RPC_URL is not an Ethereum mainnet node (chain ' + String(ev?.chainId) + ').' };
+  contract = String(contract).toLowerCase();
+  if (!ev || String(ev.chainId).toLowerCase() !== String(chainId).toLowerCase()) return { state: 'error', reason: chainId === MAINNET ? 'ETH_RPC_URL is not an Ethereum mainnet node (chain ' + String(ev?.chainId) + ').' : 'The Ethereum node is not on the expected chain (' + String(ev?.chainId) + ', expected ' + chainId + ').' };
   const r = ev.receipt;
   if (!r) return { state: 'pending', reason: 'The transaction is not on the chain yet (or the hash is wrong).' };
   if (String(r.transactionHash || '').toLowerCase() !== String(txHash).toLowerCase()) return { state: 'error', reason: 'The node answered for another transaction.' };
@@ -98,10 +101,10 @@ function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddre
   const logs = (r.logs || []).filter((l) => !l.removed && String(l.topics?.[0] || '').toLowerCase() === TRANSFER_TOPIC && (l.topics || []).length === 3);
   const toTopic = topicFor(address);
   const toPlayer = logs.filter((l) => String(l.topics[2]).toLowerCase() === toTopic);
-  const usdt = toPlayer.filter((l) => String(l.address || '').toLowerCase() === USDT_CONTRACT);
+  const usdt = toPlayer.filter((l) => String(l.address || '').toLowerCase() === contract);
   if (!usdt.length) {
     const reason = toPlayer.length ? 'The transaction sent another token to the player\'s address, not USDT (ERC-20).'
-      : logs.some((l) => String(l.address || '').toLowerCase() === USDT_CONTRACT) ? 'The transaction sent USDT to another address, not the player\'s payout address.'
+      : logs.some((l) => String(l.address || '').toLowerCase() === contract) ? 'The transaction sent USDT to another address, not the player\'s payout address.'
         : 'The transaction has no USDT transfer to the player\'s payout address.';
     return { state: 'rejected', reason, detail };
   }

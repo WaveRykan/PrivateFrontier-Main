@@ -462,7 +462,7 @@ function supportPage(db,user,message='',selectedMatchId='',selectedPlayer='',top
     ['cheating','Opponent Cheating','Report suspected cheating, exploits, macros or unfair assistance.',true],
     ['rules','Settings / Rule Issue','A disagreement about match settings or platform rules.',true],
     ['bugs','Bug Report','Something on the site or match flow is not working correctly.',false],
-    ['payment','Payment / Withdrawal','Token purchases (Plisio), gift cards, Real Money withdrawals, refunds and payment problems. Include your order or withdrawal ID.',false],
+    ['payment','Payment / Withdrawal','Token purchases (crypto), gift cards, Real Money withdrawals, refunds and payment problems. Include your order or withdrawal ID.',false],
     ['match_issue','Match Issue','Another issue tied to a specific TokenBlox match.',true],
     ['tournament','Tournament Issue','Questions or problems involving a tournament.',false],
     ['account','Account Issue','Login, profile, access or account-related problems.',false],
