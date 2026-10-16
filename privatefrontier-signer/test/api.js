@@ -6,7 +6,7 @@
 // decide), idempotency under retries and concurrent requests, conflicts, one unresolved payout per
 // chain, sanctions, a wrong Bitcoin amount, fee bumps, cancellations, stop / start, an anomaly that
 // only the owner can clear, missing funds and high fees, crashes at the two dangerous moments, a
-// second copy on the same data folder, mainnet refused, and no secret in its files.
+// second copy on the same data folder, mainnet refused without KMS keys, and no secret in its files.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -113,6 +113,13 @@ async function setup(opts = {}) {
     const p = await x.pay({ chain: 'btc', to, sats: 28000 });
     eq([p.status, p.json.state], [200, 'signed'], 'signed through KMS (GetPublicKey, Sign with a digest; high-S answers folded)');
     ok(x.w.kms.calls.includes('TrentService.Sign') && x.w.kms.calls.includes('TrentService.GetPublicKey'), 'only GetPublicKey and Sign were called');
+    {
+      // The setup helper prints the wallet's address from the KMS key without signing anything.
+      const signs = x.w.kms.calls.filter((c) => c === 'TrentService.Sign').length;
+      const { stdout: out } = await require('util').promisify(require('child_process').execFile)(process.execPath, [path.join(__dirname, '..', 'scripts', 'wallet-addresses.js')], { env: { PATH: process.env.PATH, ...x.w.env, SIGNER_NETWORK: 'regtest' } }); // the KMS stand-in runs in this process: never block it
+      const health = (await x.C('GET', '/v1/health')).json;
+      ok(out.includes('Bitcoin payout wallet:') && out.includes(health.wallets.btc) && x.w.kms.calls.filter((c) => c === 'TrentService.Sign').length === signs, 'scripts/wallet-addresses.js prints the KMS key\'s address (' + health.wallets.btc.slice(0, 12) + '…) and never signs');
+    }
     const txid = x.w.bitcoin.submit(p.json.latest.raw);
     eq(txid, p.json.latest.txid, 'the chain accepts it (signatures checked by the stand-in)');
     const early = await x.C('POST', '/v1/payouts/' + p.json.withdrawalId + '/bump');
@@ -194,7 +201,7 @@ async function setup(opts = {}) {
   {
     const w = await H.world({ chains: ['eth'] });
     const main = await H.spawnSigner({ ...w.env, SIGNER_NETWORK: 'mainnet' }, { allowExit: true });
-    ok(main.exited === 1 && /Mainnet is refused/.test(main.output()), 'SIGNER_NETWORK=mainnet: the signer does not start');
+    ok(main.exited === 1 && /aws-kms/.test(main.output()), 'SIGNER_NETWORK=mainnet with the local test keys: the signer does not start');
     const pinned = await H.spawnSigner({ ...w.env, SIGNER_ETH_ADDRESS: '0x' + '12'.repeat(20) }, { allowExit: true });
     ok(pinned.exited === 1 && /Refusing to start/.test(pinned.output()), 'a key that is not the pinned payout wallet: the signer does not start');
     const forced = await H.spawnSigner({ ...w.env, SIGNER_STOPPED: '1' });

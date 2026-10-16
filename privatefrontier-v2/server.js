@@ -3530,7 +3530,7 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
-  // Automatic payouts (prototype: test networks and sandbox money only, lib/autoPayout.js): asks the
+  // Automatic payouts (lib/autoPayout.js; off unless AUTO_PAYOUTS is set and the owner turned them on): asks the
   // separate payout signer for eligible withdrawals, broadcasts and checks them on the chain.
   require('./lib/autoPayout').run(loadDb, saveDb).catch((err) => console.error('[auto payouts]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]')));
   // Real balances against the books (lib/holdings.js): the payout wallets, read only when

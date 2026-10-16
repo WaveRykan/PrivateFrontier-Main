@@ -521,7 +521,7 @@ const PAYOUTS = {
     // it twice; nobody else can verify it, so it counts as verified once it passes.
     verifiesInstantly: true,
     // On only with PAYOUTS_MANUAL_USDT and on-chain verification set up (ETH_RPC_URL + PAYOUT_FROM_ADDRESS).
-    // Also on while the automatic payout prototype pays USDT on a test network (lib/autoPayout.js).
+    // Also on while automatic payouts pay USDT (lib/autoPayout.js).
     enabled: () => (/^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready()) || require('./autoPayout').methodOn('eth'),
     // TokenBlox's own payout wallets are refused, as for Bitcoin: a transfer to itself would look paid.
     accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
@@ -535,7 +535,7 @@ const PAYOUTS = {
     label: 'Bitcoin (BTC)',
     manual: true,
     verifiesInstantly: true,
-    // Also on while the automatic payout prototype pays Bitcoin on a test network (lib/autoPayout.js);
+    // Also on while automatic payouts pay Bitcoin (lib/autoPayout.js); on a test network (sandbox money)
     // addresses then belong to that test network.
     enabled: () => require('./btcCheck').enabled() || require('./autoPayout').methodOn('btc'),
     accountProblem: (acc) => require('./btc').addressProblem(acc, require('./autoPayout').btcNetwork()) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),

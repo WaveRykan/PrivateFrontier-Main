@@ -1,14 +1,13 @@
-# Automatic crypto payouts (prototype)
+# Automatic crypto payouts
 
-**Status: prototype for test networks only (October 2026).** Nothing here can pay real money:
+**Status: ready for mainnet, switched off (October 2026).** Bitcoin and USDT (ERC-20) withdrawals approved under TokenBlox's existing rules are sent automatically once the owner sets it up and turns it on. Until then nothing is sent:
 
-- **Mainnet is refused in code.** The signer will not start with `SIGNER_NETWORK=mainnet`. The website refuses `AUTO_PAYOUT_NETWORK=mainnet` and the mainnet USDT contract.
-- **Sandbox money only.** The website side runs only in sandbox money mode (`TOKENBLOX_SANDBOX`), which is impossible with `NODE_ENV=production`.
-- **No real keys exist.** The only keys ever made were throw-away test keys, generated at random by the test runs.
+- Nothing runs without `AUTO_PAYOUTS=1`, the signer service, and the owner's ON switch in Admin → Finance (fresh two-step code).
+- **Mainnet** (`AUTO_PAYOUT_NETWORK=mainnet`, `SIGNER_NETWORK=mainnet`) pays real coins and runs only with real money (never in sandbox money mode). The signer then starts only with AWS KMS keys, pinned wallet addresses and Tether's own USDT contract on Ethereum (chain 1).
+- **Test networks** (`testnet`, `regtest`) pay test coins and run only in sandbox money mode.
+- Withdrawals themselves open only when real money is on (Admin → Finance launch checklist).
 
-Moving beyond testing needs the owner's separate approval and a reviewed code change. The second-to-last section lists what that involves.
-
-NOWPayments stays TokenBlox's only payment provider. No payout provider is added: payouts are sent from TokenBlox's own dedicated, limited-balance payout wallets.
+NOWPayments stays TokenBlox's only payment provider. No payout provider is added: payouts are sent from TokenBlox's own dedicated payout wallets.
 
 ---
 
@@ -17,7 +16,7 @@ NOWPayments stays TokenBlox's only payment provider. No payout provider is added
 The flow (owner decision, October 2026):
 
 1. A player requests a **USDT (Ethereum, ERC-20)** or **Bitcoin** withdrawal.
-2. TokenBlox's **existing** withdrawal rules decide whether staff review it first (`cash.requestWithdrawal`, Withdrawals review, holds, limits, fees, country rules). The prototype adds no limit, waiting period or approval of its own.
+2. TokenBlox's **existing** withdrawal rules decide whether staff review it first (`cash.requestWithdrawal`, Withdrawals review, holds, limits, fees, country rules). Automatic payouts add no limit, waiting period or approval of their own.
 3. Once the withdrawal is approved, it is **sent automatically**.
 4. The blockchain confirms it, and the player sees the result with the transaction.
 
@@ -93,9 +92,9 @@ The manual USDT and BTC payout steps are unchanged, and they remain the fallback
 - The transaction is EIP-1559 and calls `transfer(to, amount)` on the configured token, signed over its Keccak digest.
 - The recovery bit is found from the public key, and the signer checks the result again: sender, chain, nonce, contract and exact call data.
 
-**Test keys.** The prototype also has a `local-test` backend:
+**Test keys.** There is also a `local-test` backend:
 - It makes random throw-away keys in the signer's data folder.
-- It works on test networks only; mainnet is refused anyway.
+- It works on test networks only; mainnet refuses it.
 - The KMS backend is implemented and tested against a local KMS stand-in that checks each request's AWS Signature V4 and deliberately returns high-S signatures.
 - No AWS account is used.
 
@@ -204,23 +203,27 @@ The money moves to `payout:in_flight` (`cash.markProcessing`) only once a signed
 
 ## 10. Configuration
 
-| Signer (its own service) | |
+| Signer (its own Railway service, root directory `privatefrontier-signer`) | |
 |---|---|
-| `SIGNER_NETWORK` | `testnet` or `regtest` (mainnet refused) |
+| `SIGNER_NETWORK` | `mainnet` (or `testnet` / `regtest` for tests) |
 | `SIGNER_API_SECRET` | 32+ random characters, shared with the website only |
-| `SIGNER_KEY_BACKEND` | `aws-kms` (`AWS_REGION`, `SIGNER_KMS_ETH_KEY_ID`, `SIGNER_KMS_BTC_KEY_ID`, credentials limited to Sign/GetPublicKey) or `local-test` |
-| `SIGNER_ETH_RPC_URL`, `SIGNER_USDT_CONTRACT` | its own Ethereum node and the test token |
-| `SIGNER_BTC_API_URL` | its own Esplora API |
-| `SIGNER_ETH_ADDRESS`, `SIGNER_BTC_ADDRESS` | expected wallet addresses (it refuses to start if the key does not match) |
-| `SIGNER_HOST`, `SIGNER_PORT`, `SIGNER_DATA_DIR` | private address; data on a volume |
-| optional | fee caps, `SIGNER_STOPPED=1`, `SIGNER_ACK_ANOMALY` (only after checking an anomaly) |
+| `SIGNER_KEY_BACKEND` | `aws-kms` (required on mainnet): `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (an IAM user limited to `kms:Sign` and `kms:GetPublicKey` on the two keys), `SIGNER_KMS_ETH_KEY_ID`, `SIGNER_KMS_BTC_KEY_ID` |
+| `SIGNER_ETH_ADDRESS`, `SIGNER_BTC_ADDRESS` | the wallets' addresses from `node scripts/wallet-addresses.js` (required on mainnet; it refuses to start if a key does not match) |
+| `SIGNER_ETH_RPC_URL` | its own Ethereum mainnet node (https; ideally another provider than the website's) |
+| `SIGNER_BTC_API_URL` | its own Esplora API (https) |
+| `SIGNER_DATA_DIR` | a folder on a Railway volume (for example `/data`) |
+| `SIGNER_PORT` | default 8790; on Railway it listens on the private network (`::`) by default |
+| `SIGNER_USDT_CONTRACT` | leave empty on mainnet (Tether's contract is the only one accepted); a test token on a test network |
+| optional | fee caps (`SIGNER_ETH_MAX_FEE_GWEI` 50, `SIGNER_BTC_MAX_FEE_RATE` 50, `SIGNER_BTC_MAX_FEE_SATS` 20000), `SIGNER_STOPPED=1`, `SIGNER_ACK_ANOMALY` (only after checking an anomaly) |
 
 | Website | |
 |---|---|
-| `AUTO_PAYOUTS=1`, `AUTO_PAYOUT_NETWORK` | `testnet` / `regtest`; also needs sandbox money mode |
-| `SIGNER_URL`, `SIGNER_API_SECRET` | the signer's private address (`*.railway.internal`), the shared secret |
-| `AUTO_PAYOUT_ETH_RPC_URL` (`_2`), `AUTO_PAYOUT_USDT_CONTRACT`, `AUTO_PAYOUT_ETH_ADDRESS` | its own Ethereum node(s), the token, the pinned wallet |
-| `AUTO_PAYOUT_BTC_API_URL`, `AUTO_PAYOUT_BTC_API_URL_2`, `AUTO_PAYOUT_BTC_ADDRESS` | two Esplora APIs, the pinned wallet |
+| `AUTO_PAYOUTS=1`, `AUTO_PAYOUT_NETWORK=mainnet` | mainnet runs only with real money (not in sandbox money mode) |
+| `SIGNER_URL`, `SIGNER_API_SECRET` | `http://<signer service>.railway.internal:8790`, the shared secret |
+| `AUTO_PAYOUT_ETH_RPC_URL` (`_2` optional), `AUTO_PAYOUT_ETH_ADDRESS` | its own Ethereum mainnet node(s), the pinned USDT wallet (`AUTO_PAYOUT_USDT_CONTRACT` stays empty on mainnet) |
+| `AUTO_PAYOUT_BTC_API_URL`, `AUTO_PAYOUT_BTC_API_URL_2`, `AUTO_PAYOUT_BTC_ADDRESS` | two different Esplora APIs (for example mempool.space and blockstream.info), the pinned Bitcoin wallet |
+
+The website's withdrawal form, the BTC price, the sanctions list and the network-fee booking use public sources (Coinbase, Kraken, OFAC) and need no variable. The reserve check (`lib/holdings.js`) also reads the two mainnet payout wallets when `ETH_RPC_URL` and `BTC_API_URL` / `BTC_API_URL_2` are set.
 
 ## 11. Funding the payout wallets
 
@@ -261,16 +264,13 @@ All of them use fake coins on local chains; nothing leaves the machine.
 - **Chain data.** A malicious or broken node can only delay payouts. Confirmations are required on the website's nodes, and the signer also uses its own.
 - **Operational.** Ethereum fee spikes, Bitcoin coin fragmentation, and USDT freezing an address (the payout reverts and is returned). The sanctions list download can fail; payouts then wait rather than continue.
 - **Throughput.** One payout per chain at a time, by design: about 3 minutes per USDT payout and 30 minutes per Bitcoin payout.
-- **Legal.** Automatic sending, sanctions screening and the wording of the withdrawal terms need a lawyer's review before real use. The terms are unchanged by this prototype, and they still say withdrawals are processed manually.
+- **Legal.** The withdrawal terms say withdrawals are sent manually or automatically once approved, and that TokenBlox pays the network fee (version `2026-10-16.2`; players accept it again at their next withdrawal). A lawyer's review of automatic sending and sanctions screening is recommended.
+- **Bitcoin coin count.** mempool.space refuses to list an address with more than 500 coins; combine small coins in the payout wallet now and then.
 
-## 15. Before moving beyond testing (owner)
+## 15. Going live (owner)
 
-1. Approve this design (or ask for changes), including KMS or another managed-key option.
-2. Create an AWS account (or GCP project) and two `ECC_SECG_P256K1` signing keys, plus an IAM user or role limited to `kms:Sign` and `kms:GetPublicKey` on them.
-3. Create a separate Railway service for the signer:
-   - no public domain;
-   - a 1 GB volume for `SIGNER_DATA_DIR`;
-   - its variables set in Railway, never in chat or GitHub.
-4. Get API endpoints for Sepolia and Bitcoin testnet (two Esplora providers); the signer should use a different provider from the website.
-5. Fund the test wallets with faucet coins and a test USDT token; run on the test networks; review the results.
-6. Then, separately: a reviewed change to allow mainnet, real funding (the amount is the owner's choice), the terms update, and a lawyer's review.
+1. AWS: two KMS keys of spec `ECC_SECG_P256K1`, usage `SIGN_VERIFY` (one for USDT, one for Bitcoin), and an IAM user allowed only `kms:Sign` and `kms:GetPublicKey` on those two key ARNs.
+2. Railway: a new service from this repository with root directory `privatefrontier-signer`, **no public domain**, a volume mounted at `/data`, and the signer variables of section 10 (set in Railway, never in chat or GitHub). Run `node scripts/wallet-addresses.js` once in that service's shell and set the printed addresses as `SIGNER_ETH_ADDRESS` / `SIGNER_BTC_ADDRESS` (signer) and `AUTO_PAYOUT_ETH_ADDRESS` / `AUTO_PAYOUT_BTC_ADDRESS` (website).
+3. Website variables of section 10.
+4. Fund the two wallets from TokenBlox's main holdings (USDT plus a little ETH for network fees; Bitcoin). The amount is the owner's choice.
+5. Real money on (Admin → Finance launch checklist), then Admin → Finance → Automatic payouts → **Turn on**.

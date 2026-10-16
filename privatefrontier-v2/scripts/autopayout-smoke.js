@@ -1,9 +1,11 @@
 'use strict';
-// Automatic payouts end to end (lib/autoPayout.js; PROTOTYPE, test networks and sandbox money only).
+// Automatic payouts end to end (lib/autoPayout.js), on local test chains with sandbox money.
 // The real payout signer runs as its own process (../privatefrontier-signer), the chains are the
 // local stand-in (fake coins; it checks every signature, nonce and coin itself), and the website's
 // modules run on an in-memory database. Nothing leaves this machine and data/db.json is never touched.
-//   A. Setup: the signer's wallets are pinned; mainnet and production are refused.
+//   A. Setup: the signer's wallets are pinned; mainnet only with real money (Tether's USDT, chain 1,
+//      mainnet Bitcoin addresses, the signer on Railway's private network), test chains only with
+//      sandbox money.
 //   B. Approved → sent: a withdrawal approved by TokenBlox's existing rules is signed, the money moves
 //      to payout:in_flight before broadcast, it is broadcast, checked on the website's own two nodes
 //      and marked paid after 12 confirmations; the network fee is booked. A new address is paid at
@@ -108,10 +110,18 @@ const usd = (c) => '$' + (c / 100).toFixed(2);
 
   console.log('A. Setup');
   eq(ap.setupProblem(), '', 'configured: regtest, sandbox money, signer, both chains');
-  for (const [k, v, re] of [['AUTO_PAYOUT_NETWORK', 'mainnet', /Mainnet is refused/], ['NODE_ENV', 'production', /sandbox money mode/]]) {
-    const keep = process.env[k]; process.env[k] = v;
-    ok(re.test(ap.setupProblem()), k + '=' + v + ': refused (' + ap.setupProblem().slice(0, 60) + '…)');
-    if (keep === undefined) delete process.env[k]; else process.env[k] = keep;
+  const withEnv = (over, fn) => { const keep = {}; for (const k of Object.keys(over)) { keep[k] = process.env[k]; if (over[k] === null) delete process.env[k]; else process.env[k] = over[k]; } try { return fn(); } finally { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } } };
+  ok(/never run in sandbox money mode/.test(withEnv({ AUTO_PAYOUT_NETWORK: 'mainnet' }, () => ap.setupProblem())), 'mainnet in sandbox money mode: refused (dummy Tokens never pay real coins)');
+  ok(/only in sandbox money mode/.test(withEnv({ NODE_ENV: 'production' }, () => ap.setupProblem())), 'a test network outside sandbox money mode: refused (real money never pays test coins)');
+  // Mainnet with real money: Tether's USDT on chain 1 and mainnet Bitcoin addresses.
+  {
+    const MAINNET = { AUTO_PAYOUT_NETWORK: 'mainnet', TOKENBLOX_SANDBOX: null, AUTO_PAYOUT_USDT_CONTRACT: null, AUTO_PAYOUT_ETH_CHAIN_ID: null, AUTO_PAYOUT_ETH_ADDRESS: '0x' + '34'.repeat(20), AUTO_PAYOUT_BTC_ADDRESS: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4' };
+    const m = withEnv(MAINNET, () => ({ problem: ap.setupProblem(), c: ap.config(), btcNet: ap.btcNetwork(), wallets: ap.mainnetWallets(), bcAddr: cash.PAYOUTS.manual_btc.accountProblem('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'), regAddr: cash.PAYOUTS.manual_btc.accountProblem(btcAddr()) }));
+    eq([m.problem, m.c.eth.chainId, m.c.eth.contract, m.btcNet, m.wallets.eth, m.wallets.btc], ['', '0x1', require('../lib/usdtCheck').USDT_CONTRACT, 'mainnet', '0x' + '34'.repeat(20), 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'], 'mainnet with real money: set up, Ethereum chain 1, Tether\'s USDT, Bitcoin mainnet; the reserve check reads both payout wallets');
+    eq([m.bcAddr, Boolean(m.regAddr)], ['', true], 'on mainnet players give mainnet Bitcoin addresses; test-network ones are refused');
+    ok(/Tether/.test(withEnv({ ...MAINNET, AUTO_PAYOUT_USDT_CONTRACT: w.ethereum.contract }, () => ap.setupProblem())), 'mainnet with any other token contract: refused');
+    ok(/must be the signing service/.test(withEnv({ ...MAINNET, NODE_ENV: 'production', SIGNER_URL: 'http://signer.example:8790' }, () => ap.setupProblem())), 'in production the signer must be on Railway\'s private network (or https)');
+    eq(withEnv({ ...MAINNET, NODE_ENV: 'production', SIGNER_URL: 'http://payout-signer.railway.internal:8790', AUTO_PAYOUT_ETH_RPC_URL: 'https://eth-mainnet.example/v2/key', AUTO_PAYOUT_ETH_RPC_URL_2: null, AUTO_PAYOUT_BTC_API_URL: 'https://mempool.space/api', AUTO_PAYOUT_BTC_API_URL_2: 'https://blockstream.info/api' }, () => ap.setupProblem()), '', 'production on mainnet: the signer at its Railway private address, https nodes');
   }
   eq(ap.switchOn(db, U('Bravo'), 'A player tries to switch it on').error, 'Only the owner can turn automatic payouts on.', 'only the owner turns it on');
   const alpha = ethAddr();
@@ -333,7 +343,7 @@ const usd = (c) => '$' + (c / 100).toFixed(2);
 
   console.log('I. What the owner and the player see');
   const fin = String(require('../lib/financehtml').financePage(db, OWNER, { mfaAt: new Date().toISOString() }));
-  ok(/id="auto-payouts"/.test(fin) && /STOP automatic payouts/.test(fin) && /Mainnet is refused by this build/.test(fin), 'Admin → Finance shows the panel, the STOP button and the test-only mode');
+  ok(/id="auto-payouts"/.test(fin) && /STOP automatic payouts/.test(fin) && /Local test chains · sandbox money only/.test(fin), 'Admin → Finance shows the panel, the STOP button and the network');
   ok(!/signerCode|Signer approval code|Limits \(testing phase\)|Approve and send/.test(fin), 'no signer code fields, limits or extra approval on the page');
   ok(!fin.includes(w.secret), 'no signer secret on the page');
   const keys = JSON.parse(fs.readFileSync(path.join(w.dir, 'test-keys.json'), 'utf8'));

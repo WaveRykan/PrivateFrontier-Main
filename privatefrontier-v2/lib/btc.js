@@ -19,7 +19,7 @@ function base58Decode(s) {
   return Buffer.concat([Buffer.alloc(lead), n ? Buffer.from(hex, 'hex') : Buffer.alloc(0)]);
 }
 // Networks. Only mainnet is used for real payouts; testnet and regtest exist for the automatic
-// payout prototype (lib/autoPayout.js, test networks and sandbox money only).
+// payouts on a test network (lib/autoPayout.js, sandbox money only).
 const NETS = {
   mainnet: { hrp: 'bc', p2pkh: 0x00, p2sh: 0x05, name: 'Bitcoin mainnet' },
   testnet: { hrp: 'tb', p2pkh: 0x6f, p2sh: 0xc4, name: 'Bitcoin testnet' },
@@ -72,7 +72,7 @@ function segwitProblem(a, net = NETS.mainnet) {
   return 'this kind of Bitcoin address is not supported yet; use an address starting with bc1q, bc1p, 1 or 3';
 }
 // '' for a valid Bitcoin mainnet address, otherwise the reason (for the player). `network` other
-// than mainnet is only passed by the automatic payout prototype on a test network.
+// than mainnet is only passed by automatic payouts on a test network.
 function addressProblem(address, network = 'mainnet') {
   const a = String(address || '').trim();
   if (!a) return 'Enter a Bitcoin address.';

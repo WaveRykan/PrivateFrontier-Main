@@ -23,7 +23,6 @@ class EthChain {
   async check() {
     const id = hexNum(await this.rpc('eth_chainId', []));
     if (id === null || id !== this.c.chainId) throw new Error('the Ethereum node is on chain ' + String(id) + ', not ' + String(this.c.chainId));
-    if (id === 1n) throw new Error('mainnet is refused by this build');
   }
   async nonce(address, tag = 'latest') { const v = hexNum(await this.rpc('eth_getTransactionCount', [address, tag])); if (v === null) throw new Error('no transaction count'); return Number(v); }
   async ethBalance(address) { const v = hexNum(await this.rpc('eth_getBalance', [address, 'latest'])); if (v === null) throw new Error('no ETH balance'); return v; }

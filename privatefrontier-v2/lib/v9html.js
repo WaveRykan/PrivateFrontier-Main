@@ -525,7 +525,7 @@ const CRYPTO_FORMS={
   manual_btc:{tab:'Bitcoin (BTC)',note:'Withdrawals are paid in Bitcoin on the Bitcoin network (mainnet) only. Use an address from a Bitcoin wallet (it starts with bc1, 1 or 3); money sent to a wrong address or network cannot be recovered. The BTC amount is worked out from your dollars when you withdraw.',placeholder:'Bitcoin address bc1…',aria:'Bitcoin address',pattern:'(bc1|BC1)[0-9A-Za-z]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{24,34}',max:90}
 };
 function payoutMethodBlock(user,st,cash){
-  // The automatic payout prototype on a test network takes that network's Bitcoin addresses.
+  // Automatic payouts on a test network (sandbox money) take that network's Bitcoin addresses.
   const testBtc=require('./autoPayout').btcNetwork(),F=testBtc==='mainnet'?CRYPTO_FORMS:{...CRYPTO_FORMS,manual_btc:{...CRYPTO_FORMS.manual_btc,tab:'Bitcoin (test)',note:'TEST NETWORK: withdrawals are paid in test bitcoin on the Bitcoin '+testBtc+' network only. Use a '+testBtc+' address.',placeholder:'Bitcoin '+testBtc+' address',pattern:'(tb1|TB1|bcrt1|BCRT1)[0-9A-Za-z]{11,87}|[mn2][1-9A-HJ-NP-Za-km-z]{24,34}'}};
   const methods=cash.payoutMethods(),dest=(user.payoutDestinations||[]).find(d=>!d.removedAt);
   const confirm=(what)=>dest?' data-confirm="Change your payout '+what+'? For your safety, withdrawals pause for '+esc(st.destinationCooldownMinutes)+' minutes after a change."':'';

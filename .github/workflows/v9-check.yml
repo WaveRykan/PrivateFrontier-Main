@@ -28,8 +28,9 @@ jobs:
       - name: Install the bot packages for the support sync test
         run: npm install --ignore-scripts
         working-directory: privatefrontier-bot
-      # test:autopayout runs the real payout signer (privatefrontier-signer) as its own process
-      # against the local test-chain stand-in, so its packages are needed here too.
+      # test:autopayout and the autoPayout scenario of test:financepg run the real payout signer
+      # (privatefrontier-signer) as its own process against the local test-chain stand-in, so its
+      # packages are needed here too.
       - name: Install the payout signer packages for the automatic payout test
         run: npm ci --ignore-scripts
         working-directory: privatefrontier-signer
@@ -57,8 +58,9 @@ jobs:
       - run: node --check src/index.js
       - run: node --check src/storage.js
 
-  # The payout signing service (prototype, test networks only): published test vectors, policy,
-  # and the HTTP API against the local test-chain stand-in (fake coins, nothing leaves the runner).
+  # The payout signing service: published test vectors, configuration (mainnet only with KMS keys,
+  # pinned wallets and Tether's USDT), policy, and the HTTP API against the local test-chain
+  # stand-in (fake coins, nothing leaves the runner).
   signer:
     runs-on: ubuntu-latest
     defaults:

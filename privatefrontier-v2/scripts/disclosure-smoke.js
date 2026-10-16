@@ -119,7 +119,7 @@ function seedWorld(db) {
     // Money terms: backing, balance types, refunds and NOWPayments kept; no treasury accounting.
     const money = fs.readFileSync(path.join(APP, 'lib', 'terms.js'), 'utf8');
     for (const gone of ['sets aside $1', 'becomes TokenBlox revenue', 'not TokenBlox income', 'have no money behind them', 'set aside the money behind them', 'Backed (clearing)', 'from its own wallets']) ok(!money.includes(gone), 'the money terms no longer say: ' + gone);
-    for (const keep of ['backed by $1 of money', 'NOWPayments', 'Bonus Tokens', 'Legacy Tokens', 'cannot be withdrawn', 'Refunds', 'payment hold', 'processed manually', 'no payout time is guaranteed', 'shared internet connection alone']) ok(money.includes(keep), 'the money terms still say: ' + keep);
+    for (const keep of ['backed by $1 of money', 'NOWPayments', 'Bonus Tokens', 'Legacy Tokens', 'cannot be withdrawn', 'Refunds', 'payment hold', 'manually or automatically once approved', 'no payout time is guaranteed', 'shared internet connection alone']) ok(money.includes(keep), 'the money terms still say: ' + keep);
     // Player-facing refusals: plain words, the internal reason kept for Admin.
     const cash = require('../lib/cash');
     const fa = require('../lib/financeAdmin'), realActive = fa.realMoneyActive;

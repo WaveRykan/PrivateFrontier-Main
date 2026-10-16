@@ -43,7 +43,9 @@ function quote(cents, code) {
   const c = COIN[code], base = BigInt(cents) * c.perCent, service = (base * 15n + 999n) / 1000n;
   return { base, service, network: c.network, due: base + service + c.network, places: c.places };
 }
-function npApi({ apiKey }) {
+// The invoice answer follows NOWPayments' documented example, which does not repeat is_fixed_rate
+// or is_fee_paid_by_user; `echo` adds them (some answers carry them).
+function npApi({ apiKey, echo = false }) {
   const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 };
   let n = 0, m = 0;
   const answer = (method, u, body, headers) => {
@@ -51,7 +53,7 @@ function npApi({ apiKey }) {
     if (method === 'POST' && u.pathname.endsWith('/invoice')) {
       const id = String(4500000000 + ++n);
       invoices.set(id, { ...body, id });
-      return [200, { id, token_id: 'tok' + id, order_id: body.order_id, order_description: body.order_description, price_amount: String(body.price_amount), price_currency: body.price_currency, pay_currency: body.pay_currency, ipn_callback_url: body.ipn_callback_url, invoice_url: 'https://nowpayments.io/payment/?iid=' + id, success_url: body.success_url, cancel_url: body.cancel_url, partially_paid_url: body.partially_paid_url, is_fixed_rate: Boolean(body.is_fixed_rate || body.is_fee_paid_by_user), is_fee_paid_by_user: Boolean(body.is_fee_paid_by_user), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
+      return [200, { id, token_id: 'tok' + id, order_id: body.order_id, order_description: body.order_description, price_amount: String(body.price_amount), price_currency: body.price_currency, pay_currency: body.pay_currency, ipn_callback_url: body.ipn_callback_url, invoice_url: 'https://nowpayments.io/payment/?iid=' + id, success_url: body.success_url, cancel_url: body.cancel_url, partially_paid_url: body.partially_paid_url, ...(echo ? { is_fixed_rate: Boolean(body.is_fixed_rate || body.is_fee_paid_by_user), is_fee_paid_by_user: Boolean(body.is_fee_paid_by_user) } : {}), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
     }
     const pm = u.pathname.match(/\/payment\/(\d+)$/);
     if (method === 'GET' && pm) return pays.has(pm[1]) ? [200, pays.get(pm[1])] : [404, { statusCode: 404, message: 'Payment not found' }];

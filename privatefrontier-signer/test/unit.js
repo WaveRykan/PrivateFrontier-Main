@@ -2,7 +2,7 @@
 // The payout signer's pieces on their own, against published test vectors where they exist:
 // BIP 143 (SegWit signature digest), BIP 173 / 350 (addresses), AWS Signature V4 ("get-vanilla");
 // plus Ethereum signing round trips, low-S folding of KMS-style
-// signatures, the configuration refusals (mainnet, mainnet contract and chain) and the
+// signatures, the configuration rules (mainnet only with KMS, pins and Tether's contract) and the
 // policy rules. No network.
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -79,10 +79,22 @@ eq(sigv4.sign({ method: 'GET', url: 'https://example.amazonaws.com/', region: 'u
 {
   const base = { SIGNER_NETWORK: 'testnet', SIGNER_API_SECRET: 'k'.repeat(40), SIGNER_KEY_BACKEND: 'local-test', SIGNER_BTC_API_URL: 'https://mempool.space/testnet/api' };
   const withEnv = (over, fn) => { const keep = { ...process.env }; for (const k of Object.keys(process.env)) if (k.startsWith('SIGNER_')) delete process.env[k]; Object.assign(process.env, base, over); try { return fn(); } finally { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); } };
-  throws(() => withEnv({ SIGNER_NETWORK: 'mainnet' }, () => config.load()), /Mainnet is refused/, 'mainnet is refused by this build');
-  throws(() => withEnv({ SIGNER_NETWORK: 'bitcoin' }, () => config.load()), /Mainnet is refused/, 'mainnet under another name is refused');
+  // Mainnet: only with managed keys, pinned wallets and Tether's own contract.
+  const MAIN = { SIGNER_NETWORK: 'mainnet', SIGNER_KEY_BACKEND: 'aws-kms', SIGNER_BTC_API_URL: 'https://mempool.space/api', SIGNER_BTC_ADDRESS: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', SIGNER_ETH_RPC_URL: 'https://eth.example', SIGNER_ETH_ADDRESS: '0x' + '12'.repeat(20) };
+  throws(() => withEnv({ ...MAIN, SIGNER_KEY_BACKEND: 'local-test' }, () => config.load()), /aws-kms/, 'mainnet with the local test keys is refused');
+  throws(() => withEnv({ ...MAIN, SIGNER_KMS_ENDPOINT: 'http://127.0.0.1:9/' }, () => config.load()), /tests only/, 'mainnet with a KMS stand-in is refused');
+  throws(() => withEnv({ ...MAIN, SIGNER_BTC_ADDRESS: '' }, () => config.load()), /SIGNER_BTC_ADDRESS/, 'mainnet without the pinned Bitcoin wallet is refused');
+  throws(() => withEnv({ ...MAIN, SIGNER_ETH_ADDRESS: '' }, () => config.load()), /SIGNER_ETH_ADDRESS/, 'mainnet without the pinned USDT wallet is refused');
+  throws(() => withEnv({ ...MAIN, SIGNER_USDT_CONTRACT: '0x' + '11'.repeat(20) }, () => config.load()), /Tether/, 'mainnet with another token contract is refused');
+  throws(() => withEnv({ ...MAIN, SIGNER_SANCTIONS_URL: 'http://127.0.0.1:1/sdn.csv' }, () => config.load()), /https/, 'mainnet with a plain-http sanctions list is refused');
+  {
+    const m = withEnv({ ...MAIN, SIGNER_PRICE_TEST_BASE: 'http://127.0.0.1:1/price', SIGNER_TEST_CLOCK: '1' }, () => config.load());
+    eq([m.network.name, m.chains.eth.chainId, m.chains.eth.contract, m.priceTestBase, m.testClock, m.host], ['mainnet', 1n, config.USDT_MAINNET, '', false, '127.0.0.1'], 'mainnet: Ethereum chain 1, Tether\'s USDT, no test hooks, a local address by default');
+    eq(withEnv({ ...MAIN, RAILWAY_ENVIRONMENT_NAME: 'production' }, () => config.load().host), '::', 'on Railway it listens on the private network (IPv6 and IPv4)');
+  }
+  throws(() => withEnv({ SIGNER_NETWORK: 'bitcoin' }, () => config.load()), /must be "mainnet", "testnet" or "regtest"/, 'an unknown network name is refused');
   throws(() => withEnv({ SIGNER_API_SECRET: 'short' }, () => config.load()), /SIGNER_API_SECRET/, 'a short API secret is refused');
-  throws(() => withEnv({ SIGNER_ETH_RPC_URL: 'https://sepolia.example', SIGNER_USDT_CONTRACT: '0xdac17f958d2ee523a2206206994597c13d831ec7' }, () => config.load()), /mainnet USDT/, 'the mainnet USDT contract is refused');
+  throws(() => withEnv({ SIGNER_ETH_RPC_URL: 'https://sepolia.example', SIGNER_USDT_CONTRACT: '0xdac17f958d2ee523a2206206994597c13d831ec7' }, () => config.load()), /mainnet USDT/, 'the mainnet USDT contract is refused on a test network');
   throws(() => withEnv({ SIGNER_NETWORK: 'regtest', SIGNER_ETH_RPC_URL: 'http://127.0.0.1:1/', SIGNER_ETH_CHAIN_ID: '1', SIGNER_USDT_CONTRACT: '0x' + '11'.repeat(20) }, () => config.load()), /never 1/, 'chain id 1 is refused even on regtest');
   throws(() => withEnv({ SIGNER_BTC_API_URL: 'http://evil.example/api' }, () => config.load()), /https/, 'a plain-http remote endpoint is refused');
   eq(withEnv({}, () => config.load().chains.eth), undefined, 'a chain without its endpoint is not offered');

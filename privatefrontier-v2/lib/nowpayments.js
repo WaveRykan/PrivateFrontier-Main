@@ -278,12 +278,16 @@ async function createInvoice(order, user, opts = {}) {
   if (d.order_id !== undefined && d.order_id !== null && String(d.order_id) !== order.id) return { error: 'NOWPayments answered for another order.' };
   if (d.pay_currency && String(d.pay_currency).toLowerCase() !== k.code) return { error: 'NOWPayments answered with another coin.' };
   const nowMs = opts.nowMs || Date.now();
-  // The buyer must pay every fee. NOWPayments documents is_fee_paid_by_user (and is_fixed_rate) as
-  // fields of this answer, but its own example leaves them out: so the setting counts only when the
-  // answer says true. Missing, false or anything else is refused before the buyer sees a payment page.
-  if (!isTrue(d.is_fee_paid_by_user)) return { error: 'NOWPayments did not confirm that the buyer pays the fees for this invoice (is_fee_paid_by_user ' + (d.is_fee_paid_by_user === undefined ? 'missing' : JSON.stringify(d.is_fee_paid_by_user).slice(0, 20)) + '), so it was not used. Nothing was charged.' };
-  if (d.is_fixed_rate !== undefined && !isTrue(d.is_fixed_rate)) return { error: 'NOWPayments did not keep the fixed rate for this invoice, so it was not used. Nothing was charged.' };
-  const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, feePaidByUser: true, createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
+  // The buyer must pay every fee. TokenBlox asks for it on every invoice (is_fee_paid_by_user: true).
+  // NOWPayments' live answer usually leaves the setting out (its own example answer does too), so a
+  // missing value is not a refusal: every payment is checked again (holdWhy: the amount asked must be
+  // above the price in the coin, and a payment NOWPayments reports without fees paid by the buyer is
+  // held, never credited). An answer that names the setting must say true; one that says false (or
+  // anything else) is refused before the buyer sees a payment page. The same for the fixed rate.
+  const named = (v) => v !== undefined && v !== null;
+  if (named(d.is_fee_paid_by_user) && !isTrue(d.is_fee_paid_by_user)) return { error: 'NOWPayments made this invoice without the buyer paying the fees (is_fee_paid_by_user ' + JSON.stringify(d.is_fee_paid_by_user).slice(0, 20) + '), so it was not used. Nothing was charged.' };
+  if (named(d.is_fixed_rate) && !isTrue(d.is_fixed_rate)) return { error: 'NOWPayments did not keep the fixed rate for this invoice, so it was not used. Nothing was charged.' };
+  const record = { invoiceId, invoiceUrl, coin: k.id, payCurrency: k.code, network: k.network, fixedRate: true, feePaidByUser: true, feeSettingEchoed: named(d.is_fee_paid_by_user), createdAt: new Date(nowMs).toISOString(), reuseUntil: new Date(nowMs + REUSE_MS).toISOString(), payments: [] };
   // The price in the coin without any fee (NOWPayments' estimate, GET /v1/estimate): shown to the
   // buyer before paying, and what TokenBlox must receive once the buyer has paid the fees.
   record.estimate = await estimate(order, k, opts);

@@ -85,7 +85,7 @@ async function fetchEvidence(txHash, url = rpcUrl()) {
 
 // { state: 'verified' | 'pending' | 'rejected' | 'error', reason, detail }
 // chainId and contract default to Ethereum mainnet and its USDT contract; only the automatic payout
-// prototype (lib/autoPayout.js, test networks) passes its test chain and test token.
+// payouts (lib/autoPayout.js) pass their chain and token (a test chain and token on a test network).
 function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddress(), minConf = minConfirmations(), chainId = MAINNET, contract = USDT_CONTRACT }) {
   if (!from) return { state: 'error', reason: 'PAYOUT_FROM_ADDRESS is not set, so the sender cannot be checked.' };
   minConf = Math.max(MIN_CONFIRMATIONS, Number(minConf) || 0);

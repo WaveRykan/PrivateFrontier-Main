@@ -1,14 +1,17 @@
 'use strict';
-// Automatic crypto withdrawals (PROTOTYPE: TEST NETWORKS AND SANDBOX MONEY ONLY; owner request,
-// October 2026; design: docs/financial/AUTO_PAYOUTS.md).
+// Automatic crypto withdrawals (owner request, October 2026; design and setup:
+// docs/financial/AUTO_PAYOUTS.md).
 //
 // Approved withdrawals to a player's USDT (ERC-20) or Bitcoin address are sent by the payout
 // signing service (privatefrontier-signer, a separate service that holds the two payout wallets'
-// keys). This website never holds a key. It decides which withdrawals may go out on their own,
-// asks the signer, broadcasts the signed transaction to its own nodes and marks the withdrawal paid
-// only after checking the chain itself (lib/usdtCheck.js, lib/btcCheck.js: 12 / 3 confirmations).
-// Every existing withdrawal rule still applies first (cash.requestWithdrawal, review, holds, limits,
-// country rules, payoutBlocker); manual payouts stay available as the fallback.
+// keys in AWS KMS). This website never holds a key. It sends what TokenBlox's withdrawal rules
+// approved, asks the signer, broadcasts the signed transaction to its own nodes and marks the
+// withdrawal paid only after checking the chain itself (lib/usdtCheck.js, lib/btcCheck.js:
+// 12 / 3 confirmations). Manual payouts stay available as the fallback.
+//
+// Networks: "mainnet" pays real Bitcoin and USDT (Tether's contract on Ethereum) and runs only
+// outside sandbox money mode (dummy Tokens never pay real coins). "testnet" and "regtest" pay test
+// coins and run only in sandbox money mode (real money never pays test coins).
 //
 // The flow (owner decision, October 2026): the player requests a BTC or USDT withdrawal; TokenBlox's
 // existing withdrawal rules decide whether it needs review (cash.requestWithdrawal, Withdrawals
@@ -31,17 +34,20 @@
 // Money moves to payout:in_flight (cash.markProcessing) only once a transaction exists, and before
 // anything is broadcast.
 //
-// Configuration (server environment; nothing here works in production in this build):
-//   AUTO_PAYOUTS=1, AUTO_PAYOUT_NETWORK=testnet|regtest (mainnet is refused), TOKENBLOX_SANDBOX=1
+// Configuration (server environment). Nothing is sent before the owner turns automatic payouts on
+// in Admin → Finance (a fresh two-step code), and nothing at all without AUTO_PAYOUTS=1:
+//   AUTO_PAYOUTS=1, AUTO_PAYOUT_NETWORK=mainnet|testnet|regtest
 //   SIGNER_URL (the signer's private address), SIGNER_API_SECRET (shared with the signer only)
-//   USDT: AUTO_PAYOUT_ETH_RPC_URL [, _2], AUTO_PAYOUT_USDT_CONTRACT (test token),
-//         AUTO_PAYOUT_ETH_ADDRESS (the signer's USDT wallet, pinned), AUTO_PAYOUT_ETH_CHAIN_ID (regtest)
+//   USDT: AUTO_PAYOUT_ETH_RPC_URL [, _2], AUTO_PAYOUT_ETH_ADDRESS (the signer's USDT wallet, pinned);
+//         AUTO_PAYOUT_USDT_CONTRACT (mainnet: Tether's contract, the default; a test network: the
+//         test token), AUTO_PAYOUT_ETH_CHAIN_ID (regtest)
 //   Bitcoin: AUTO_PAYOUT_BTC_API_URL and _2 (two Esplora APIs), AUTO_PAYOUT_BTC_ADDRESS (pinned)
 const crypto = require('crypto');
 const { now, audit, notify } = require('./store');
 
 const CHAINS = { eth: { provider: 'manual_usdt', asset: 'USDT', label: 'USDT (ERC-20)' }, btc: { provider: 'manual_btc', asset: 'BTC', label: 'Bitcoin' } };
 const NETWORKS = {
+  mainnet: { name: 'mainnet', label: 'Mainnet (real Bitcoin and USDT on Ethereum)', eth: { chainId: '0x1', explorer: 'https://etherscan.io/tx/' }, btc: { net: 'mainnet', explorer: 'https://mempool.space/tx/', minTip: 800000 } },
   testnet: { name: 'testnet', label: 'Test networks (Bitcoin testnet, Ethereum Sepolia)', eth: { chainId: '0xaa36a7', explorer: 'https://sepolia.etherscan.io/tx/' }, btc: { net: 'testnet', explorer: 'https://mempool.space/testnet/tx/', minTip: 1 } },
   regtest: { name: 'regtest', label: 'Local test chains', eth: { chainId: null, explorer: null }, btc: { net: 'regtest', explorer: null, minTip: 0 } }
 };
@@ -64,7 +70,10 @@ function config() {
   const contract = env('AUTO_PAYOUT_USDT_CONTRACT').toLowerCase(), address = env('AUTO_PAYOUT_ETH_ADDRESS').toLowerCase();
   let chainId = n.eth.chainId;
   if (network === 'regtest') { const x = env('AUTO_PAYOUT_ETH_CHAIN_ID') || '31337'; chainId = /^\d{1,12}$/.test(x) && x !== '1' ? '0x' + BigInt(x).toString(16) : null; }
-  if (rpc.length && rpc.every(urlOk) && new Set(rpc).size === rpc.length && /^0x[0-9a-f]{40}$/.test(contract) && contract !== require('./usdtCheck').USDT_CONTRACT && /^0x[0-9a-f]{40}$/.test(address) && chainId) c.eth = { rpc, contract, address, chainId };
+  // Mainnet pays Tether's own USDT only; a test network never names it.
+  const USDT = require('./usdtCheck').USDT_CONTRACT, token = network === 'mainnet' ? (contract || USDT) : contract;
+  const tokenOk = network === 'mainnet' ? token === USDT : /^0x[0-9a-f]{40}$/.test(token) && token !== USDT;
+  if (rpc.length && rpc.every(urlOk) && new Set(rpc).size === rpc.length && tokenOk && /^0x[0-9a-f]{40}$/.test(address) && chainId) c.eth = { rpc, contract: token, address, chainId };
   const apis = [env('AUTO_PAYOUT_BTC_API_URL'), env('AUTO_PAYOUT_BTC_API_URL_2')].map((u) => u.replace(/\/+$/, ''));
   const baddr = env('AUTO_PAYOUT_BTC_ADDRESS'), btc = require('./btc');
   if (apis.every(urlOk) && apis[0] !== apis[1] && baddr && !btc.addressProblem(baddr, n.btc.net)) c.btc = { apis, address: btc.normalize(baddr) };
@@ -72,12 +81,15 @@ function config() {
 }
 function setupProblem(c = config()) {
   if (!c.requested) return 'AUTO_PAYOUTS is not switched on.';
-  if (/^(mainnet|main|bitcoin|ethereum)$/i.test(c.network)) return 'Mainnet is refused by this build: automatic payouts are a test-network prototype.';
-  if (!c.n) return 'AUTO_PAYOUT_NETWORK must be "testnet" or "regtest".';
-  if (!require('./sandbox').on()) return 'Automatic payouts run only in sandbox money mode (test money) in this build.';
+  if (!c.n) return 'AUTO_PAYOUT_NETWORK must be "mainnet", "testnet" or "regtest".';
+  // Real coins only for real money, test coins only for sandbox money.
+  const sandboxMoney = require('./sandbox').on();
+  if (c.network === 'mainnet' && sandboxMoney) return 'Mainnet automatic payouts never run in sandbox money mode (dummy Tokens must not pay real coins).';
+  if (c.network !== 'mainnet' && !sandboxMoney) return 'Test-network automatic payouts run only in sandbox money mode.';
+  if (c.network === 'mainnet' && env('AUTO_PAYOUT_USDT_CONTRACT') && env('AUTO_PAYOUT_USDT_CONTRACT').toLowerCase() !== require('./usdtCheck').USDT_CONTRACT) return 'On mainnet AUTO_PAYOUT_USDT_CONTRACT must be Tether\'s USDT contract (or left empty).';
   if (!urlOk(c.signerUrl)) return 'SIGNER_URL must be the signing service\'s private address.';
   if (c.secret.length < 32) return 'SIGNER_API_SECRET must be at least 32 characters (the same value as the signer\'s).';
-  if (!c.eth && !c.btc) return 'Neither chain is set up: USDT needs AUTO_PAYOUT_ETH_RPC_URL, AUTO_PAYOUT_USDT_CONTRACT and AUTO_PAYOUT_ETH_ADDRESS; Bitcoin needs AUTO_PAYOUT_BTC_API_URL, AUTO_PAYOUT_BTC_API_URL_2 and AUTO_PAYOUT_BTC_ADDRESS.';
+  if (!c.eth && !c.btc) return 'Neither chain is set up: USDT needs AUTO_PAYOUT_ETH_RPC_URL and AUTO_PAYOUT_ETH_ADDRESS (and, on a test network, AUTO_PAYOUT_USDT_CONTRACT); Bitcoin needs AUTO_PAYOUT_BTC_API_URL, AUTO_PAYOUT_BTC_API_URL_2 and AUTO_PAYOUT_BTC_ADDRESS.';
   // The automatic wallets are their own: never the manual payout wallets or the NOWPayments ones.
   const others = [require('./usdtCheck').fromAddress(), ...require('./btcCheck').fromAddresses(), ...require('./nowpayments').walletReport().map((r) => r.address)].filter(Boolean).map((a) => String(a).toLowerCase());
   if (c.eth && others.includes(c.eth.address)) return 'AUTO_PAYOUT_ETH_ADDRESS must be a separate wallet (not the manual payout wallet or a NOWPayments wallet).';
@@ -89,6 +101,8 @@ function methodOn(chain) { const c = config(); return !setupProblem(c) && Boolea
 // The Bitcoin network payout addresses must belong to while the prototype is set up.
 function btcNetwork() { const c = config(); return !setupProblem(c) && c.btc ? c.n.btc.net : 'mainnet'; }
 const ownWallets = () => { const c = config(); return [c.eth?.address, c.btc?.address].filter(Boolean).map((a) => a.toLowerCase()); };
+// The mainnet payout wallets hold TokenBlox's money: the reserve check reads them (lib/holdings.js).
+function mainnetWallets() { const c = config(); return c.network === 'mainnet' && c.n ? { eth: c.eth?.address || null, btc: c.btc?.address || null } : { eth: null, btc: null }; }
 const isOwnWallet = (a) => ownWallets().includes(String(a || '').trim().toLowerCase());
 const chainOf = (provider) => Object.keys(CHAINS).find((k) => CHAINS[k].provider === provider) || null;
 
@@ -536,4 +550,4 @@ function playerStatus(w, nowMs = Date.now()) {
   return null;
 }
 
-module.exports = { CHAINS, NETWORKS, config, setupProblem, configured, methodOn, btcNetwork, ownWallets, isOwnWallet, settings, switchOn, stop, trip, eligibility, cancel, returnToPlayer, run, kick, playerStatus, signerHeaders, weiToCents };
+module.exports = { CHAINS, NETWORKS, config, setupProblem, configured, methodOn, btcNetwork, ownWallets, isOwnWallet, mainnetWallets, settings, switchOn, stop, trip, eligibility, cancel, returnToPlayer, run, kick, playerStatus, signerHeaders, weiToCents };

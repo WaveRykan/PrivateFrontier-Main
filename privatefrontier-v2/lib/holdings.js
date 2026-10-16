@@ -1,11 +1,13 @@
 // Real balances behind the books (finance review, October 2026). The journal says how much settled
 // money TokenBlox has (lib/economy.js position().settled); this reads what is really there, from
 // sources the owner set up in the server environment, never from anything a person types:
-//   usdt_wallets  USDT (ERC-20) at PAYOUT_FROM_ADDRESS, NOWPAYMENTS_USDT_ADDRESS (where NOWPayments
+//   usdt_wallets  USDT (ERC-20) at PAYOUT_FROM_ADDRESS, the automatic payout wallet on mainnet
+//                 (AUTO_PAYOUT_ETH_ADDRESS, lib/autoPayout.js), NOWPAYMENTS_USDT_ADDRESS (where NOWPayments
 //                 forwards USDT payments) and RESERVE_USDT_ADDRESSES (optional, comma-separated
 //                 watch-only addresses), when on-chain checks are set up (ETH_RPC_URL,
 //                 lib/usdtCheck.js). 1 USDT = $1. Every node must answer; the lowest answer counts.
-//   btc_wallets   confirmed Bitcoin at PAYOUT_BTC_FROM_ADDRESSES, NOWPAYMENTS_BTC_ADDRESS and
+//   btc_wallets   confirmed Bitcoin at PAYOUT_BTC_FROM_ADDRESSES, the automatic payout wallet on
+//                 mainnet (AUTO_PAYOUT_BTC_ADDRESS), NOWPAYMENTS_BTC_ADDRESS and
 //                 RESERVE_BTC_ADDRESSES (optional, comma-separated), when BTC_API_URL and
 //                 BTC_API_URL_2 are set (lib/btcCheck.js). Both APIs must answer (the lower total
 //                 counts), valued at the lower of the two price sources.
@@ -51,14 +53,14 @@ function usdtAddresses() {
   const bad = extra.find((a) => eth.addressProblem(a));
   if (bad) throw new Error('RESERVE_USDT_ADDRESSES has an address that is not a valid Ethereum address (' + hint(bad) + ').');
   if (String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim() && !require('./nowpayments').walletAddress('USDT')) throw new Error('NOWPAYMENTS_USDT_ADDRESS is not a valid Ethereum address.');
-  return [...new Set([require('./usdtCheck').fromAddress(), require('./nowpayments').walletAddress('USDT'), ...extra.map((a) => a.toLowerCase())])].filter(Boolean);
+  return [...new Set([require('./usdtCheck').fromAddress(), require('./autoPayout').mainnetWallets().eth, require('./nowpayments').walletAddress('USDT'), ...extra.map((a) => a.toLowerCase())])].filter(Boolean);
 }
 function btcAddresses() {
   const btc = require('./btc'), extra = list(process.env.RESERVE_BTC_ADDRESSES);
   const bad = extra.find((a) => btc.addressProblem(a));
   if (bad) throw new Error('RESERVE_BTC_ADDRESSES has an address that is not a valid Bitcoin mainnet address (' + hint(bad) + ').');
   if (String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim() && !require('./nowpayments').walletAddress('BTC')) throw new Error('NOWPAYMENTS_BTC_ADDRESS is not a valid Bitcoin mainnet address.');
-  return [...new Set([...require('./btcCheck').fromAddresses(), require('./nowpayments').walletAddress('BTC'), ...extra.map(btc.normalize)])].filter(Boolean);
+  return [...new Set([...require('./btcCheck').fromAddresses(), require('./autoPayout').mainnetWallets().btc, require('./nowpayments').walletAddress('BTC'), ...extra.map(btc.normalize)])].filter(Boolean);
 }
 // The Solana payout wallets, with the coins each one receives.
 function solAddresses() {

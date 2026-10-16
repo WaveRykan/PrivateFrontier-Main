@@ -1,11 +1,11 @@
 'use strict';
-// TokenBlox payout signing service (PROTOTYPE, TEST NETWORKS ONLY).
+// TokenBlox payout signing service.
 //
 // A separate service from the website: it holds (or reaches, through AWS KMS) the keys of the two
 // automatic payout wallets and signs payout transactions only after its own checks (policy.js). It
 // never broadcasts and never decides that a withdrawal is paid; the website does both and checks the
-// chain itself. It listens on a private address only (SIGNER_HOST, default 127.0.0.1); on Railway,
-// give it no public domain and reach it over the private network.
+// chain itself. It listens on a private address only (SIGNER_HOST, default 127.0.0.1, or every
+// address of Railway's private network on Railway); give it no public domain.
 //
 // API (every request HMAC-signed, auth.js; every answer signed back):
 //   GET  /v1/health                    network, wallets, stop state, sanctions list
@@ -28,7 +28,7 @@ const { SanctionsList } = require('./sanctions');
 const auth = require('./auth');
 const { Payouts, Refusal } = require('./payouts');
 
-const VERSION = '0.1.0-testnet';
+const VERSION = '1.0.0';
 const STATUS = { bad_request: 400, unauthenticated: 401, stale: 401, replayed: 401, not_found: 404, conflict: 409, busy: 409, refused: 422, stopped: 423, funds: 503, fees: 503, unavailable: 503 };
 
 async function start() {

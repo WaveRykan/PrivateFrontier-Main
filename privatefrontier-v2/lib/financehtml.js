@@ -237,7 +237,7 @@ function cashPanels(db, user, owner, mfaFresh) {
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
 }
 
-// Automatic payouts (PROTOTYPE: test networks and sandbox money only; lib/autoPayout.js). Shown once
+// Automatic payouts (lib/autoPayout.js; mainnet with real money, or a test network in sandbox money mode). Shown once
 // AUTO_PAYOUTS is set or a withdrawal went through it. Withdrawals reach it only after TokenBlox's
 // existing withdrawal rules approved them. STOP needs no code (stopping is always safe); turning on,
 // cancelling and returning a payout are the owner's, with a fresh two-step code (the routes).
@@ -254,11 +254,12 @@ function autoPayoutsPanel(db, user, owner, off) {
   const wallet = (k) => {
     const b = bal[k]; if (!b) return '<span class="muted">not read yet</span>';
     if (b.error) return '<span class="muted">could not be read: ' + esc(b.error) + '</span>';
-    return k === 'eth' ? `<code>${esc(shortAddress(b.address))}</code> · ${esc((Number(BigInt(b.usdtUnits) / 10000n) / 100).toFixed(2))} test USDT · ${esc((Number(BigInt(b.wei) / 10n ** 12n) / 1e6).toFixed(4))} test ETH for fees` : `<code>${esc(shortAddress(b.address))}</code> · ${esc(btc.btcText(b.sats))} test BTC${b.unconfirmedSats ? ' (+' + esc(btc.btcText(b.unconfirmedSats)) + ' unconfirmed)' : ''}`;
+    const test = c.network === 'mainnet' ? '' : 'test ';
+    return k === 'eth' ? `<code>${esc(shortAddress(b.address))}</code> · ${esc((Number(BigInt(b.usdtUnits) / 10000n) / 100).toFixed(2))} ${test}USDT · ${esc((Number(BigInt(b.wei) / 10n ** 12n) / 1e6).toFixed(4))} ${test}ETH for network fees` : `<code>${esc(shortAddress(b.address))}</code> · ${esc(btc.btcText(b.sats))} ${test}BTC${b.unconfirmedSats ? ' (+' + esc(btc.btcText(b.unconfirmedSats)) + ' unconfirmed)' : ''}`;
   };
   const switchText = problem ? 'Not set up: ' + problem : st.tripped ? 'STOPPED BY ITSELF ' + t(st.tripped.at) + ': ' + st.tripped.reason : st.enabled ? 'ON since ' + t(st.enabledAt) : 'OFF' + (st.stopReason ? ' (' + st.stopReason + ', ' + t(st.stoppedAt) + ')' : '');
   const rows = [
-    ['Mode', esc(net ? net.label + ' · sandbox money only. Mainnet is refused by this build.' : 'not set up')],
+    ['Network', esc(net ? net.label + (c.network === 'mainnet' ? '' : ' · sandbox money only') : 'not set up')],
     ['Automatic payouts', esc(switchText)],
     ['Payout signer', esc(h.ok ? (h.stopped ? 'running, STOPPED (' + (h.stopped.reason || '') + ')' : 'running') + (h.anomalies ? ', ' + h.anomalies + ' anomaly report(s)' : '') + (h.sanctions ? ', sanctions list: ' + h.sanctions : '') : 'not reachable' + (h.error ? ' (' + h.error + ')' : '')) + (stat.healthAt ? ' · checked ' + t(stat.healthAt) : '')],
     ...(c.eth ? [['USDT payout wallet', wallet('eth')]] : []),
@@ -286,7 +287,7 @@ function autoPayoutsPanel(db, user, owner, off) {
   }).join('');
   const done = all.filter((w) => w.autoPayout.state === 'paid' || w.autoPayout.state === 'returned').slice(-8).reverse();
   const dRows = done.map((w) => `<tr><td>${t(w.autoPayout.paidAt || w.autoPayout.returnedAt || w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.payoutCents))}</td><td>${w.autoPayout.state === 'paid' ? 'paid ' + tx(w.autoPayout.chain, w.autoPayout.txid) + '<small>network fee ' + esc(usd(w.autoPayout.networkFeeCents)) + ' (TokenBlox)</small>' : 'returned to the player'}</td></tr>`).join('');
-  return `<section class="panel" id="auto-payouts"><div class="panel-head"><div><h3>Automatic payouts <small class="muted">(test networks)</small></h3><span>USDT and Bitcoin withdrawals approved under TokenBlox's withdrawal rules are sent by the payout signer, a separate service that holds the payout wallets' keys. This page never sees a key. A payout counts as paid only after the website's own nodes see it confirmed (12 for USDT, 3 for Bitcoin). Manual payouts stay available.</span></div><div>${stopForm}${onForm}</div></div>
+  return `<section class="panel" id="auto-payouts"><div class="panel-head"><div><h3>Automatic payouts${c.network === 'mainnet' ? '' : ' <small class="muted">(test network)</small>'}</h3><span>USDT and Bitcoin withdrawals approved under TokenBlox's withdrawal rules are sent by the payout signer, a separate service that holds the payout wallets' keys. This page never sees a key. A payout counts as paid only after the website's own nodes see it confirmed (12 for USDT, 3 for Bitcoin). Manual payouts stay available.</span></div><div>${stopForm}${onForm}</div></div>
       <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
       ${qRows ? `<div class="panel-head"><div><h3>Not sent automatically</h3><span>Approved withdrawals the payout job did not send, and why.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${qRows}</tbody></table></div>` : ''}
       ${fRows ? `<div class="panel-head"><div><h3>Under way</h3><span>Fee bumps happen on their own (same nonce or coins, so only one can be confirmed). A cancellation uses the same nonce or coins to send nothing to the player.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Started</th><th>Player</th><th>Payout</th><th>State</th><th></th></tr></thead><tbody>${fRows}</tbody></table></div>` : ''}

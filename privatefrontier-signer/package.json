@@ -1,12 +1,12 @@
 {
   "name": "tokenblox-payout-signer",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "TokenBlox payout signing service (prototype: test networks only). Holds the automatic payout wallets' signing keys apart from the website and checks every payout on its own.",
+  "description": "TokenBlox payout signing service. Holds the automatic payout wallets' signing keys (AWS KMS) apart from the website and checks every payout on its own.",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/config.js && node --check src/auth.js && node --check src/store.js && node --check src/policy.js && node --check src/keys.js && node --check src/ecdsa.js && node --check src/btc.js && node --check src/eth.js && node --check src/chain.js && node --check src/sanctions.js && node --check src/payouts.js && node --check src/sigv4.js",
+    "check": "node --check src/server.js && node --check src/config.js && node --check src/auth.js && node --check src/store.js && node --check src/policy.js && node --check src/keys.js && node --check src/ecdsa.js && node --check src/btc.js && node --check src/eth.js && node --check src/chain.js && node --check src/sanctions.js && node --check src/payouts.js && node --check src/sigv4.js && node --check scripts/wallet-addresses.js",
     "test": "npm run check && node test/unit.js && node test/api.js",
     "test:nodes": "node test/nodes.js"
   },

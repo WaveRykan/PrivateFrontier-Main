@@ -9,7 +9,7 @@
 //              signature. Its IAM credentials should allow kms:Sign and kms:GetPublicKey on these two
 //              key ARNs and nothing else; CloudTrail records every signature.
 //  local-test  Throw-away keys made at random on first start and kept in SIGNER_DATA_DIR/test-keys.json
-//              (mode 0600). Test networks only (config.js refuses mainnet altogether). Never put real
+//              (mode 0600). Test networks only (refused on mainnet here and in config.js). Never put real
 //              funds on these addresses.
 //
 // Every signature from either backend is verified against the wallet's public key before use, so a

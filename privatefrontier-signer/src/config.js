@@ -1,14 +1,22 @@
 'use strict';
 // Configuration of the TokenBlox payout signing service, read once from the environment.
 //
-// PROTOTYPE: TEST NETWORKS ONLY. SIGNER_NETWORK must be "testnet" (Bitcoin testnet / Ethereum
-// Sepolia) or "regtest" (a local test chain). Mainnet is refused by this build on purpose: turning
-// real payouts on needs a reviewed code change and the owner's separate approval.
+// SIGNER_NETWORK is "mainnet" (real payouts: Bitcoin and USDT on Ethereum), "testnet" (Bitcoin
+// testnet / Ethereum Sepolia) or "regtest" (a local test chain). Mainnet is accepted only with the
+// protections real money needs, and refuses to start otherwise:
+//   - the keys are AWS KMS keys (non-exportable); the local-test keys and a KMS stand-in are refused;
+//   - each configured wallet is pinned (SIGNER_ETH_ADDRESS / SIGNER_BTC_ADDRESS must match the key);
+//   - USDT is Tether's own contract on Ethereum (chain 1), nothing else;
+//   - no test hook (price stand-in, test clock, crash points) is read.
 //
 // Business rules (limits, reviews, approvals) are TokenBlox's existing withdrawal rules on the
 // website (owner decision, October 2026); the signer only adds technical and legal protections.
 
+// Tether USD on Ethereum mainnet.
+const USDT_MAINNET = '0xdac17f958d2ee523a2206206994597c13d831ec7';
 const NETWORKS = {
+  // Bitcoin mainnet (bc1…, 1…, 3…) and Ethereum mainnet.
+  mainnet: { name: 'mainnet', btc: { hrp: 'bc', p2pkh: 0x00, p2sh: 0x05, minTip: 1 }, eth: { chainId: 1n, label: 'Ethereum mainnet' } },
   // Bitcoin testnet (tb1…, m/n…, 2…) and Ethereum Sepolia.
   testnet: { name: 'testnet', btc: { hrp: 'tb', p2pkh: 0x6f, p2sh: 0xc4, minTip: 1 }, eth: { chainId: 11155111n, label: 'Sepolia' } },
   // A local test chain (bitcoind -regtest, a local Ethereum node).
@@ -25,13 +33,15 @@ function urlOk(u) { return /^https:\/\/\S+$/i.test(u) || /^http:\/\/(127\.0\.0\.
 
 function load() {
   const networkName = env('SIGNER_NETWORK');
-  if (networkName === 'mainnet' || networkName === 'main' || networkName === 'bitcoin' || networkName === 'ethereum') throw new ConfigError('Mainnet is refused by this build: the payout signer is a test-network prototype. Real payouts need a reviewed release and the owner\'s approval.');
   const network = NETWORKS[networkName];
-  if (!network) throw new ConfigError('SIGNER_NETWORK must be "testnet" or "regtest".');
+  if (!network) throw new ConfigError('SIGNER_NETWORK must be "mainnet", "testnet" or "regtest".');
+  const main = network.name === 'mainnet';
   const secret = env('SIGNER_API_SECRET');
   if (secret.length < 32) throw new ConfigError('SIGNER_API_SECRET must be at least 32 characters.');
   const backend = env('SIGNER_KEY_BACKEND');
   if (!['aws-kms', 'local-test'].includes(backend)) throw new ConfigError('SIGNER_KEY_BACKEND must be "aws-kms" or "local-test".');
+  if (main && backend !== 'aws-kms') throw new ConfigError('Mainnet needs SIGNER_KEY_BACKEND=aws-kms: real payout keys must be non-exportable managed keys.');
+  if (main && env('SIGNER_KMS_ENDPOINT')) throw new ConfigError('SIGNER_KMS_ENDPOINT is for tests only and must not be set on mainnet.');
 
   const ethRpc = env('SIGNER_ETH_RPC_URL'), btcApi = env('SIGNER_BTC_API_URL').replace(/\/+$/, '');
   const chains = {};
@@ -43,9 +53,10 @@ function load() {
       if (!/^\d{1,12}$/.test(c) || c === '1') throw new ConfigError('SIGNER_ETH_CHAIN_ID must be a local test chain id (never 1).');
       chainId = BigInt(c);
     }
-    const contract = env('SIGNER_USDT_CONTRACT').toLowerCase();
-    if (!/^0x[0-9a-f]{40}$/.test(contract)) throw new ConfigError('SIGNER_USDT_CONTRACT must be the test USDT token contract address.');
-    if (contract === '0xdac17f958d2ee523a2206206994597c13d831ec7') throw new ConfigError('SIGNER_USDT_CONTRACT is the mainnet USDT contract; this build uses test tokens only.');
+    const contract = (env('SIGNER_USDT_CONTRACT') || (main ? USDT_MAINNET : '')).toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(contract)) throw new ConfigError('SIGNER_USDT_CONTRACT must be the USDT token contract address.');
+    if (main && contract !== USDT_MAINNET) throw new ConfigError('On mainnet SIGNER_USDT_CONTRACT must be Tether\'s USDT contract (' + USDT_MAINNET + ') or left empty.');
+    if (!main && contract === USDT_MAINNET) throw new ConfigError('SIGNER_USDT_CONTRACT is the mainnet USDT contract; a test network uses a test token.');
     chains.eth = {
       rpcUrl: ethRpc, chainId, contract,
       decimals: 6,
@@ -72,14 +83,22 @@ function load() {
     if (!(chains.btc.priceTolerancePct >= 0 && chains.btc.priceTolerancePct <= 10)) throw new ConfigError('SIGNER_BTC_PRICE_TOLERANCE_PCT must be between 0 and 10.');
   }
   if (!Object.keys(chains).length) throw new ConfigError('Set SIGNER_ETH_RPC_URL (USDT) and/or SIGNER_BTC_API_URL (Bitcoin).');
+  // Real wallets are pinned: the signer refuses to start when a key is not the expected wallet.
+  if (main && chains.eth && !/^0x[0-9a-f]{40}$/.test(chains.eth.expectedAddress)) throw new ConfigError('On mainnet SIGNER_ETH_ADDRESS must be the USDT payout wallet\'s address (the KMS key\'s address).');
+  if (main && chains.btc && !/^bc1q[02-9ac-hj-np-z]{38}$/.test(chains.btc.expectedAddress)) throw new ConfigError('On mainnet SIGNER_BTC_ADDRESS must be the Bitcoin payout wallet\'s bc1q… address (the KMS key\'s address).');
 
   const priceSources = env('SIGNER_PRICE_SOURCES', 'coinbase,kraken').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
   if (new Set(priceSources).size < 2) throw new ConfigError('SIGNER_PRICE_SOURCES must name at least two price sources.');
 
   const port = num('SIGNER_PORT', 8790);
+  // Railway's private network reaches a service over IPv6 (and IPv4 on newer environments): there
+  // the default is every address ("::"). The service must still have no public domain.
+  const onRailway = Boolean(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PRIVATE_DOMAIN);
+  const sanctionsUrl = env('SIGNER_SANCTIONS_URL', 'https://www.treasury.gov/ofac/downloads/sdn.csv');
+  if (main && !/^https:\/\//.test(sanctionsUrl)) throw new ConfigError('SIGNER_SANCTIONS_URL must be https on mainnet.');
   return {
     network,
-    host: env('SIGNER_HOST', '127.0.0.1'),
+    host: env('SIGNER_HOST', onRailway ? '::' : '127.0.0.1'),
     port,
     secret,
     dataDir: env('SIGNER_DATA_DIR', require('path').join(__dirname, '..', 'data')),
@@ -93,10 +112,10 @@ function load() {
     } : null,
     chains,
     priceSources,
-    // Test price stand-in (never used on mainnet, which this build refuses anyway).
-    priceTestBase: env('SIGNER_PRICE_TEST_BASE').replace(/\/+$/, ''),
+    // Test price stand-in (never read on mainnet).
+    priceTestBase: main ? '' : env('SIGNER_PRICE_TEST_BASE').replace(/\/+$/, ''),
     sanctions: {
-      url: env('SIGNER_SANCTIONS_URL', 'https://www.treasury.gov/ofac/downloads/sdn.csv'),
+      url: sanctionsUrl,
       maxAgeMs: Math.min(7 * 86400000, Math.max(3600000, num('SIGNER_SANCTIONS_MAX_AGE_HOURS', 48) * 3600000))
     },
     forcedStop: env('SIGNER_STOPPED') === '1',
@@ -105,4 +124,4 @@ function load() {
   };
 }
 
-module.exports = { load, ConfigError, NETWORKS, MIN_CONF, urlOk };
+module.exports = { load, ConfigError, NETWORKS, MIN_CONF, USDT_MAINNET, urlOk };
