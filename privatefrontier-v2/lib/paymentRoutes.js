@@ -195,10 +195,23 @@ async function handle(ctx) {
       // NOWPayments' minimum for the coin: read now if it is not known (a GET may wait for the network).
       let min = np.knownMinimum(k?.id);
       if (k && min === null) { try { min = await np.refreshMinimum(k.id); } catch { min = null; } }
-      if (k && np.belowMinimum(order, min)) return back(np.minimumText(k, min));
+      // Under NOWPayments' minimum for the coin (known, or NOWPayments refused the invoice for it):
+      // no payment is started. The order page says so and offers the other coins and larger
+      // packages (lib/paymenthtml.js). The minimum always comes from NOWPayments.
+      const tooSmall = async (cents) => {
+        for (const c of np.availableCoins()) if (c.id !== k.id && np.knownMinimum(c.id) === null) { try { await np.refreshMinimum(c.id); } catch {} }
+        await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o || o.status !== 'created' || o.nowpayments?.invoiceId) return; o.nowpaymentsMinimum = { coin: k.id, minCents: cents ?? null, at: new Date().toISOString() }; saveDb(d); });
+        return back('');
+      };
+      if (k && np.belowMinimum(order, min)) return tooSmall(min);
       const gate = await startCheckout(); if (gate) return back(gate);
       let r;
       try { r = await np.createInvoice(order, auth.user); } finally { endCheckout(); }
+      if (r.error && r.belowMinimum && k) {
+        console.error('[nowpayments] invoice for ' + order.id + ' refused: under the minimum for ' + k.id);
+        let m = null; try { m = await np.refreshMinimum(k.id); } catch {}
+        return tooSmall(m);
+      }
       if (r.error) {
         console.error('[nowpayments] invoice for ' + order.id + ' failed: ' + r.error);
         await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.nowpaymentsError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
@@ -208,7 +221,7 @@ async function handle(ctx) {
       // still be recognised), but its page is only opened for an order that still waits.
       const url2 = await require('./security').serialize(async () => {
         const { live: d, o } = fresh(); if (!o) return null;
-        if (!o.nowpayments?.invoiceId && o.status === 'created') { o.nowpayments = r.record; delete o.nowpaymentsError; saveDb(d); }
+        if (!o.nowpayments?.invoiceId && o.status === 'created') { o.nowpayments = r.record; delete o.nowpaymentsError; delete o.nowpaymentsMinimum; saveDb(d); }
         return stillWaiting(o) ? np.openInvoice(o) : null;
       });
       if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');

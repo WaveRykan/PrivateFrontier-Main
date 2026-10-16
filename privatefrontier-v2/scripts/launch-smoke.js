@@ -1081,7 +1081,7 @@ async function partB() {
     { id: 'team_bb000000000002', name: 'Reef Bravo', tag: 'RB', ownerId: W.charlie.id, memberIds: [W.charlie.id, W.delta.id], createdAt: iso(20 * DAY) }
   ];
   db.settings.resultDelaySeconds = 1;
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_50', priceCents: 5699, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_100', priceCents: 11099, tokens: 10000, bonusTokens: 0, active: true }] };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_50', priceCents: 5699, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_100', priceCents: 11099, tokens: 10000, bonusTokens: 0, active: true }, { id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true }] };
   const sessions = {};
   for (const [k, u] of Object.entries(W)) sessions[k] = lib('auth.js').createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'launch-smoke' });
   fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
@@ -1313,6 +1313,38 @@ async function partB() {
       eq((d2.auditLog || []).filter((e) => e.targetId === wd.id && /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort(), ['withdrawal_manual_claimed', 'withdrawal_manual_not_sent_requested', 'withdrawal_manual_prepared', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'started, prepared, "not sent", claimed and verified are audited');
       sbooks(d2, 'Part B');
       ok(seconomy.position(d2).healthy, 'reserves still healthy');
+    }
+    // B6. A 5 Token Bitcoin purchase under NOWPayments' minimum for Bitcoin (owner test, October
+    // 2026): NOWPayments refuses the invoice, so no payment is started. The order page says so
+    // (never "Waiting for payment"), explains NOWPayments' minimum (read from its API) and offers
+    // another cryptocurrency or a larger package. The $5 package stays on sale.
+    {
+      api.min.btc = 9.27; api.refuse.btc = 9.27;
+      const invoicesBefore = api.invoices.size;
+      const r = await post('bravo', '/wallet/buy', { packageId: 'pkg_5', kind: 'tokens', provider: 'nowpayments:BTC', acceptTerms: '1' });
+      const id = (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+      ok(r.status === 303 && id, 'the 5 Token package is still sold: ' + r.location + ' ' + msgOf(r));
+      const pay = await get('bravo', '/wallet/orders/' + id + '/pay');
+      eq([pay.status, pay.location], [303, '/wallet/orders/' + id], 'no NOWPayments page opens; the order page does');
+      eq(api.invoices.size, invoicesBefore, 'NOWPayments made no invoice');
+      const o = orderIn(live(), id);
+      eq([o.status, Boolean(o.nowpayments?.invoiceId), o.nowpaymentsMinimum?.coin, o.nowpaymentsMinimum?.minCents], ['created', false, 'BTC', 927], 'the order records NOWPayments\' minimum for Bitcoin ($9.27, from its API)');
+      const page = (await get('bravo', pay.location)).body;
+      eq((page.match(/<h1>([^<]*)<\/h1>/) || [])[1], 'No payment started', 'the order page says no payment was started');
+      ok(!/Waiting for payment|waiting for the payment provider|Continue to NOWPayments|Cancel this payment/i.test(page), 'and not "Waiting for payment"');
+      ok(/No payment was started, and nothing was charged/.test(page) && /which is about \$9\.27 right now/.test(page), 'it explains NOWPayments\' minimum with its current figure');
+      ok(/name="provider" value="nowpayments:USDT">/.test(page) && /name="packageId" value="pkg_50">/.test(page) && /<input type="hidden" name="acceptTerms" value="1">/.test(page), 'it offers another cryptocurrency and larger packages (terms already accepted)');
+      ok(/No payment started/.test((await get('bravo', '/wallet/orders')).body), 'Your orders agrees');
+      // Another cryptocurrency for the same package: a normal checkout.
+      const usdt = await post('bravo', '/wallet/buy', { packageId: 'pkg_5', kind: 'tokens', provider: 'nowpayments:USDT', acceptTerms: '1' });
+      eq(usdt.status, 303, 'the same package in USDT: ' + msgOf(usdt));
+      await checkout('bravo', usdt.location);
+      // A larger package in Bitcoin: a normal checkout.
+      const big = await post('bravo', '/wallet/buy', { packageId: 'pkg_50', kind: 'tokens', provider: 'nowpayments:BTC', acceptTerms: '1' });
+      eq(big.status, 303, 'a larger package in Bitcoin: ' + msgOf(big));
+      await checkout('bravo', big.location);
+      eq(live().settings.finance.packages.find((p) => p.id === 'pkg_5').priceCents, 599, 'the $5 package price is unchanged');
+      api.refuse.btc = 0; api.min.btc = 1;
     }
     eq(serverErrors, [], 'no server errors');
   } finally {

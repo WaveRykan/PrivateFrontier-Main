@@ -28,12 +28,42 @@ function statusOf(o) {
   const tokens = o.kind === 'tokens';
   if (underReview(o)) return 'Being reviewed';
   if (o.status === 'created' && o.abandonedAt) return 'Cancelled by you';
+  if (noPaymentStarted(o)) return 'No payment started';
   if (tokens && (o.status === 'captured' || o.status === 'settled')) return o.instant ? 'Paid – Tokens added' : 'Paid – Tokens added (pending, not usable yet)';
   if (tokens && o.status === 'cleared') return 'Complete – Tokens available';
   return STATUS[o.status] || o.status;
 }
+// NOWPayments did not start a payment for this order: its price is under NOWPayments' minimum for
+// the coin (lib/paymentRoutes.js records nowpaymentsMinimum; no invoice exists, nothing to pay).
+function noPaymentStarted(o) { return o.provider === 'nowpayments' && o.status === 'created' && !o.abandonedAt && !o.nowpayments?.invoiceId && Boolean(o.nowpaymentsMinimum); }
+// What the player can do instead: the same package in another cryptocurrency, or a larger package
+// in this one. NOWPayments' minimums are its own (read from its API, current when known); a choice
+// already known to be under its minimum is shown but cannot be picked. /wallet/buy and
+// createOrder check everything again.
+function minimumPanel(db, user, order) {
+  const np = require('./nowpayments');
+  const k = np.coin(order.cryptoCoin) || { id: order.cryptoCoin, label: order.cryptoCoin || 'this coin' };
+  const min = np.knownMinimum(k.id) ?? order.nowpaymentsMinimum.minCents;
+  const total = Number(order.totalCents || order.priceCents);
+  const about = (c) => (c === null || c === undefined ? '' : ', which is about ' + usd(c) + ' right now');
+  const canBuy = ['tokens', 'giftcard'].includes(order.kind) && (require('./financeAdmin').tokenSalesActive(db) || np.ownerBypass(db, user)) && np.allowedFor(db, user, order.kind);
+  const pkg = order.packageId ? payments.forSale(db).find((p) => p.id === order.packageId) : null;
+  const terms = require('./terms').accepted(db, user, 'payments') ? '<input type="hidden" name="acceptTerms" value="1">' : '<label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required data-required-msg="Accept the payment and wallet terms to continue."><span>I accept the <a href="/terms/money/payments">payment and wallet terms</a>.</span></label>';
+  const tooLow = (coinId, cents) => { const m = np.knownMinimum(coinId); return m !== null && cents < m; };
+  const coins = canBuy && pkg ? np.availableCoins().filter((c) => c.id !== k.id) : [];
+  const bigger = canBuy && np.availableCoins().some((c) => c.id === k.id) ? payments.forSale(db).filter((p) => p.priceCents > order.priceCents).sort((a, b) => a.priceCents - b.priceCents) : [];
+  const choice = (name, value, title, sub, off) => `<button class="pay-option${off ? ' is-off' : ''}" type="submit" name="${name}" value="${esc(value)}"${off ? ' disabled aria-disabled="true"' : ''}><span class="pay-option-text"><b>${esc(title)}</b><small>${esc(sub)}</small></span>${off ? '' : '<span class="pay-option-arrow" aria-hidden="true">›</span>'}</button>`;
+  return `<div class="np-minimum">
+      <p><b>No payment was started, and nothing was charged.</b></p>
+      <p>${esc('NOWPayments, our cryptocurrency payment provider, has a minimum payment for each cryptocurrency, mostly to cover network fees. This order (' + usd(total) + ') is below its minimum for ' + k.label + about(min) + ', so NOWPayments did not create a payment for it. The minimum is set by NOWPayments and changes with network fees.')}</p>
+      ${min !== null && min !== undefined && total >= min ? `<p>${esc('NOWPayments\' minimum for ' + k.label + ' is now below this order\'s price, so you can try again.')}</p><p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Try ${esc(k.label)} again</a></p>` : ''}
+      ${coins.length ? `<form method="post" action="/wallet/buy" class="np-minimum-choices"><h3>Pay with another cryptocurrency</h3><input type="hidden" name="packageId" value="${esc(pkg.id)}"><input type="hidden" name="kind" value="${esc(order.kind)}">${terms}<div class="np-minimum-options">${coins.map((c) => { const off = tooLow(c.id, pkg.priceCents); return choice('provider', 'nowpayments:' + c.id, c.label, off ? 'Below NOWPayments\' minimum (about ' + usd(np.knownMinimum(c.id)) + ')' : c.network + ' · same package, ' + usd(pkg.priceCents), off); }).join('')}</div></form>` : ''}
+      ${bigger.length ? `<form method="post" action="/wallet/buy" class="np-minimum-choices"><h3>${esc('Choose a larger package in ' + k.label)}</h3><input type="hidden" name="provider" value="nowpayments:${esc(k.id)}"><input type="hidden" name="kind" value="${esc(order.kind)}">${terms}<div class="np-minimum-options">${bigger.map((p) => { const off = tooLow(k.id, p.priceCents); return choice('packageId', p.id, money(p.tokens) + (p.bonusTokens ? ' + ' + money(p.bonusTokens) + ' extra' : ''), usd(p.priceCents) + (off ? ' · below NOWPayments\' minimum' : ''), off); }).join('')}</div></form>` : ''}
+      <p><a class="button secondary" href="/wallet?buy=1${pkg ? '&amp;package=' + encodeURIComponent(pkg.id) : ''}">See all packages and payment methods</a></p>
+    </div>`;
+}
 // "Cancel this payment": the player can start again at once (lib/payments.js abandonOrder).
-const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider === 'nowpayments' ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
+const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider === 'nowpayments' && !noPaymentStarted(o) ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
 
 // Crypto (NOWPayments) payment details: what NOWPayments reported (coin, network, amounts, status).
 // Only the server's verified record is shown; Tokens are added only when lib/nowpayments.js has
@@ -94,13 +124,13 @@ function orderPage(db, user, order, message = '') {
   const sandboxOn = require('./sandbox').on();
   const card = order.giftCardId ? (db.giftCards || []).find((c) => c.id === order.giftCardId) : null;
   const code = card && !card.disabledAt && !(card.redemptions || []).length ? require('./giftcards').decryptCode(card.codeEnc) : null;
-  return base.layout({ title: 'Order', user, active: 'wallet', body: `<main class="app-shell wallet-shell">${notice(message)}<section class="page-head"><div><div class="eyebrow">ORDER</div><h1>${esc(statusOf(order))}</h1><p class="muted">${esc(order.kind === 'capital' ? 'Business deposit' : order.kind === 'product' ? order.productName || 'Product' : money(order.tokens) + (order.kind === 'giftcard' ? ' gift card' : ' Tokens'))} · ${esc(order.id)}</p></div></section>
+  return base.layout({ title: 'Order', user, active: 'wallet', body: `<main class="app-shell wallet-shell">${notice(message)}<section class="page-head"><div><div class="eyebrow">ORDER</div><h1>${esc(statusOf(order))}</h1><p class="muted">${esc(order.kind === 'capital' ? 'Business deposit' : order.kind === 'product' ? order.productName || 'Product' : money(order.tokens) + (order.kind === 'giftcard' ? ' gift card' : ''))} · ${esc(order.id)}</p></div></section>
     <section class="panel"><div class="panel-body">
       <table class="sec-table order-total"><tbody><tr><td>Price</td><td>${usd(order.priceCents)}</td></tr>${order.surchargeCents ? `<tr><td>Payment fee</td><td>${usd(order.surchargeCents)}</td></tr>` : ''}${order.taxCents ? `<tr><td>Tax</td><td>${usd(order.taxCents)}</td></tr>` : ''}<tr><th>${order.provider === 'nowpayments' ? 'Order total (crypto fees are added on top)' : 'Total'}</th><th>${usd(order.totalCents || order.priceCents)}</th></tr>${order.kind === 'tokens' && ['captured', 'settled', 'cleared', 'dispute_won'].includes(order.status) ? `<tr><td>Tokens added</td><td>${esc(money(order.tokens) + (order.bonusTokens ? ' + ' + money(order.bonusTokens) + ' extra' : ''))}</td></tr>` : ''}</tbody></table>
       ${underReview(order) ? `<div class="notice-bar" role="status"><b>BEING REVIEWED</b><span>${esc(REVIEW_TEXT)}</span></div>` : ''}
-      ${payments.RETIRED[order.provider] ? '' : order.status === 'created' && order.abandonedAt ? '<p>You cancelled this payment. If you had already sent money to it, it is still added to your wallet once the payment provider confirms it. You can start a new payment from the wallet at any time.</p>' : order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
+      ${payments.RETIRED[order.provider] ? '' : order.status === 'created' && order.abandonedAt ? '<p>You cancelled this payment. If you had already sent money to it, it is still added to your wallet once the payment provider confirms it. You can start a new payment from the wallet at any time.</p>' : noPaymentStarted(order) ? minimumPanel(db, user, order) : order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
       ${order.status === 'created' && payments.RETIRED[order.provider] ? `<p>${esc(payments.discontinued(order))}</p><p><a class="button secondary" href="/support">Contact Support</a></p>` : ''}
-      ${order.provider === 'nowpayments' ? cryptoPanel(order) : order.provider === 'plisio' ? plisioPanel(order) : ''}
+      ${noPaymentStarted(order) ? '' : order.provider === 'nowpayments' ? cryptoPanel(order) : order.provider === 'plisio' ? plisioPanel(order) : ''}
       ${order.status === 'created' && sandboxOn && order.provider === 'testpay' ? `<div class="sandbox-pay"><p><b>Sandbox:</b> no real money moves. The test provider sends a signed payment event to TokenBlox, exactly like a real provider would.</p><form method="post" action="/wallet/orders/${esc(order.id)}/sandbox" class="fin-inline"><button class="primary" type="submit" name="action" value="pay">Pay ${usd(order.totalCents || order.priceCents)} with a test card</button><button class="secondary" type="submit" name="action" value="fail">Decline the test payment</button></form></div>` : ''}
       ${order.kind === 'tokens' && (order.status === 'captured' || order.status === 'settled') ? `<p>${order.instant ? 'Your Tokens are in your wallet and ready to use.' : 'Your Tokens are in your wallet as Pending: they are backed, but not usable yet. They become available once the payment is final.'}</p>` : ''}
       ${order.status === 'failed' ? '<p>This payment did not complete, so nothing was added. If you sent money for it, contact Support with the order number.</p>' : ''}

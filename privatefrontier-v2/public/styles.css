@@ -7841,3 +7841,11 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .token-kinds p{flex-basis:100%;margin:0;font-size:12px;color:var(--muted,#9aa4b8)}
 .hold-bar a{text-decoration:underline}
 @media(max-width:760px){.token-kinds>div{max-width:none;flex:1 1 100%}}
+/* Order page: NOWPayments did not start a payment (the order is under its minimum for the coin) */
+.np-minimum{display:grid;gap:10px;margin:12px 0}
+.np-minimum p{margin:0}
+.np-minimum-choices{display:grid;gap:8px;margin-top:6px}
+.np-minimum-choices h3{margin:0;font-size:15px}
+.np-minimum-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.np-minimum .pay-option{grid-template-columns:minmax(0,1fr) auto;min-height:54px}
+@media(max-width:560px){.np-minimum-options{grid-template-columns:1fr}}
