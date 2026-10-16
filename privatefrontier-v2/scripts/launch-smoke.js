@@ -1126,15 +1126,17 @@ async function partB() {
   async function checkout(who, location) {
     const id = (location.match(/ord_[a-f0-9]{16}/) || [])[0];
     assert.ok(id, 'order page: ' + location);
-    // First the order page: the price, its value in the coin and the fees the buyer pays on top.
-    const review = await get(who, '/wallet/orders/' + id + '/pay');
-    eq([review.status, review.location], [303, '/wallet/orders/' + id], 'the invoice is made, and the order page opens first: ' + msgOf(review));
-    const page = await get(who, review.location);
-    ok(/plus every fee/.test(page.body) && /NOWPayments(&#0?39;|') estimate, before fees/.test(page.body) && /Continue to NOWPayments to pay/.test(page.body), 'the order page shows the price, its value in the coin, that the fees come on top, and Continue');
+    // Straight to NOWPayments' page (no TokenBlox page in between); NOWPayments' estimate is taken
+    // with the invoice, seconds before (the price a payment is checked against).
     const pay = await get(who, '/wallet/orders/' + id + '/pay');
-    eq([pay.status, /^https:\/\/nowpayments\.io\/payment\/\?iid=\d+$/.test(pay.location)], [303, true], 'Continue opens the NOWPayments invoice: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
+    eq([pay.status, /^https:\/\/nowpayments\.io\/payment\?iid=\d+$/.test(pay.location)], [303, true], 'the invoice is made and NOWPayments\' page opens at once: ' + pay.status + ' ' + pay.location + ' ' + msgOf(pay));
     const n = orderIn(live(), id).nowpayments;
-    ok(Array.isArray(n.estimates) && n.estimates.length >= 1 && Date.parse(n.estimates[n.estimates.length - 1].at) >= Date.parse(n.estimate.at), 'as the buyer goes to NOWPayments, its estimate is taken again (the price a payment is checked against)');
+    ok(n.estimate && Date.now() - Date.parse(n.estimate.at) < 30000, 'NOWPayments\' estimate is taken with the invoice, as the buyer goes to its page');
+    // Reopening the waiting payment (Your orders) goes back to the same page and takes the estimate again.
+    const again = await get(who, '/wallet/orders/' + id + '/pay');
+    eq(again.location, pay.location, 'reopening goes back to the same NOWPayments page');
+    const n2 = orderIn(live(), id).nowpayments;
+    ok(Array.isArray(n2.estimates) && n2.estimates.length >= 1 && Date.parse(n2.estimates[n2.estimates.length - 1].at) >= Date.parse(n2.estimate.at), 'and takes NOWPayments\' estimate again');
     return id;
   }
   async function npPays(id, opts = {}) {
@@ -1325,11 +1327,12 @@ async function partB() {
       const id = (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
       ok(r.status === 303 && id, 'the 5 Token package is still sold: ' + r.location + ' ' + msgOf(r));
       const pay = await get('bravo', '/wallet/orders/' + id + '/pay');
-      eq([pay.status, pay.location], [303, '/wallet/orders/' + id], 'no NOWPayments page opens; the order page does');
+      eq(pay.status, 303, 'answered with a redirect');
+      ok(pay.location.startsWith('/wallet?buy=1&package=pkg_5&msg=') && /^Bitcoin \(BTC\) needs at least about \$9\.27 at NOWPayments \(its minimum\)\. Choose another cryptocurrency or a larger package\. No payment was started\.$/.test(msgOf(pay)), 'no NOWPayments page opens: back to the Wallet pop-up with the package picked and a short message: ' + pay.location);
       eq(api.invoices.size, invoicesBefore, 'NOWPayments made no invoice');
       const o = orderIn(live(), id);
       eq([o.status, Boolean(o.nowpayments?.invoiceId), o.nowpaymentsMinimum?.coin, o.nowpaymentsMinimum?.minCents], ['created', false, 'BTC', 927], 'the order records NOWPayments\' minimum for Bitcoin ($9.27, from its API)');
-      const page = (await get('bravo', pay.location)).body;
+      const page = (await get('bravo', '/wallet/orders/' + id)).body;
       eq((page.match(/<h1>([^<]*)<\/h1>/) || [])[1], 'No payment started', 'the order page says no payment was started');
       ok(!/Waiting for payment|waiting for the payment provider|Continue to NOWPayments|Cancel this payment/i.test(page), 'and not "Waiting for payment"');
       ok(/No payment was started, and nothing was charged/.test(page) && /which is about \$9\.27 right now/.test(page), 'it explains NOWPayments\' minimum with its current figure');

@@ -315,7 +315,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Kinguin page must be/.test(smsg(badK))) problems.push('only kinguin.net links are accepted for the Kinguin page: ' + smsg(badK));
     const okK = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', kinguin: 'https://www.kinguin.net/listing/tokenblox' } });
     if (!/saved/.test(smsg(okK))) problems.push('the owner can save the Kinguin page: ' + smsg(okK));
-    await page('player', '/wallet', 200, (r) => assert.match(r.body, /<a class="pay-option" href="https:\/\/www\.kinguin\.net\/listing\/tokenblox" target="_blank" rel="noopener">[\s\S]*?Additional payment options/, 'Additional payment options opens the Kinguin page'));
+    await page('player', '/wallet', 200, (r) => assert.match(r.body, /<a class="pay-other" href="https:\/\/www\.kinguin\.net\/listing\/tokenblox" target="_blank" rel="noopener">Other payment options/, 'Other payment options opens the Kinguin page'));
     await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox' } });
     await page('player', '/matches', 200, (r) => assert.match(r.body, /topbar-social/, 'next to the profile controls too'));
   }
@@ -1586,10 +1586,10 @@ async function page(who, pathname, expected = 200, check = null) {
       const pop = r.body.slice(r.body.indexOf('id="tokenPop"'), r.body.indexOf('</dialog>', r.body.indexOf('id="tokenPop"')));
       assert.ok(pop.includes('Not on sale yet'), 'the pop-up says purchases are not open yet');
       assert.ok(/class="token-pack"/.test(pop) && /\$\d+\.\d\d/.test(pop), 'packages and prices are visible while closed');
-      assert.ok(/data-pay-step disabled/.test(pop) && /type="submit" name="provider" value="[^"]+" data-busy-label="[^"]+" disabled/.test(pop), 'the buy button and the payment option are disabled while closed');
+      assert.ok(/data-pay-step disabled/.test(pop) && !/name="provider"/.test(pop), 'the buy button is disabled while closed, and no payment option can be sent');
       assert.ok(/<input type="hidden" name="kind" value="tokens">/.test(pop) && !/value="giftcard"|For my wallet|As a gift card code/.test(pop), 'Tokens go to the wallet; the gift card code choice is gone');
-      assert.ok(/data-pay-choose hidden/.test(pop) && pop.includes('Choose payment method') && pop.includes('Card and other methods') && pop.includes('id="payCardHead"'), 'the payment method step: card (its own group) or crypto');
-      assert.ok(/class="pay-option is-off"[\s\S]*Kinguin · Coming soon/.test(pop), 'Kinguin shows Coming soon until the owner saves its page');
+      assert.ok(/data-pay-choose hidden/.test(pop) && !pop.includes('id="payCardHead"') && !pop.includes('Card and other methods'), 'the payment step offers only what can be used (no card option while sales are closed)');
+      assert.ok(!/Kinguin · Coming soon|class="pay-other"/.test(pop), 'no Kinguin entry until the owner saves its page');
       assert.ok(!pop.includes('TEST MODE') && !r.body.includes('<b>TEST MODE</b>'), 'no TEST MODE bar');
       assert.ok(/data-required-msg="Accept the payment and wallet terms to continue."/.test(pop), 'the terms box has the site\'s own message');
       assert.ok(!/href="\/wallet\/buy"/.test(r.body), 'nothing links to the old Buy Tokens page');

@@ -102,8 +102,7 @@ function withHistory(payments, db) {
     ok(!/ipn\/paydo|PAYDO_/.test(fin) && !fin.includes('/admin/finance/orders/' + made.captured.id + '/refund'), 'no PayDo setup, IPN address or refund button');
     ok(/Card and other methods<\/td><td>Soon/.test(fin), 'Admin → Finance says card payments are coming soon');
     const pop = String(require('../lib/v9html').tokenPopup(db, alpha));
-    ok(!/value="paydo"/.test(pop) && /<b>Card<\/b><small>Soon<\/small>/.test(pop) && /<b>Card and other methods<\/b><small>Soon<\/small>/.test(pop), 'the Buy pop-up shows Card and other methods as Soon');
-    ok(/<button class="pay-option is-off" type="button" disabled data-off aria-disabled="true">/.test(pop), 'and it cannot be chosen (a disabled button that sends nothing)');
+    ok(!/value="paydo"/.test(pop) && !/Card and other methods/.test(pop) && !/payCardHead/.test(pop), 'the Buy pop-up offers no card option while no card provider is connected (and never PayDo)');
   }
   console.log('Part A passed (' + checks + ' checks)');
 
@@ -179,5 +178,5 @@ function withHistory(payments, db) {
   } finally {
     if (child) child.kill('SIGKILL');
   }
-  console.log('TokenBlox PayDo removal checks passed (' + checks + ' checks: no PayDo provider, order, IPN, refund queue, CSP origin or card option; historical PayDo orders, events, ledger and journal intact and readable; Card shows Soon)');
+  console.log('TokenBlox PayDo removal checks passed (' + checks + ' checks: no PayDo provider, order, IPN, refund queue, CSP origin or card option; historical PayDo orders, events, ledger and journal intact and readable; no card option in the Buy pop-up)');
 })().catch((err) => { console.error(err); process.exit(1); });

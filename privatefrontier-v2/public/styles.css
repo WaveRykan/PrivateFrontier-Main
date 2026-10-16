@@ -7849,3 +7849,17 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .np-minimum-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .np-minimum .pay-option{grid-template-columns:minmax(0,1fr) auto;min-height:54px}
 @media(max-width:560px){.np-minimum-options{grid-template-columns:1fr}}
+/* Wallet pop-up → Continue (owner request, October 2026): a compact list of the cryptocurrencies
+   that fits the pop-up without scrolling; each opens NOWPayments' page. A coin the picked package
+   is under (NOWPayments' minimum) says so (.is-below, public/app.js). */
+.pay-coins{gap:6px;padding:8px}
+.pay-coins .pay-option{min-height:46px;padding:7px 12px;gap:10px}
+.pay-coins .pay-option-icon{width:30px;height:30px;border-radius:8px}
+.pay-coins .pay-option-icon.pay-coin{font-size:15px}
+.pay-coins .pay-option-text{gap:0}
+.pay-coins .pay-option-text b{font-size:14px}
+.pay-coins .pay-option-text small{font-size:12px}
+.pay-coins .pay-option.is-below{border-style:dashed}
+.pay-coins .pay-option.is-below .pay-option-text small{color:var(--warning)}
+.pay-coins .pay-crypto-note{font-size:12px;line-height:1.4;padding:2px 4px 0}
+.pay-other{align-self:center;font-size:13px;font-weight:600;color:var(--ink-2)}

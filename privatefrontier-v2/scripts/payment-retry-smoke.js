@@ -278,10 +278,8 @@ async function withInvoice(db, api, r) {
     const b1 = await post('pkg_10');
     const id1 = idOf(b1);
     ok(/\/pay$/.test(b1.location), 'the purchase goes to its payment page: ' + b1.location + ' ' + msgOf(b1));
-    const review = await request('GET', b1.location);
-    eq(review.location, '/wallet/orders/' + id1, 'the first visit makes the invoice and shows the order page with the price and fees');
     const p1 = await request('GET', b1.location);
-    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p1.location), 'NOWPayments\' invoice opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\?iid=/.test(p1.location), 'the first visit makes the invoice and opens NOWPayments\' page at once (no TokenBlox page in between)');
     const b1again = await post('pkg_10');
     eq(idOf(b1again), id1, 'trying the same purchase again goes back to the same order');
     eq((await request('GET', b1again.location)).location, p1.location, 'and to the same invoice');
@@ -297,7 +295,7 @@ async function withInvoice(db, api, r) {
       const id = idOf(b);
       ok(id && id !== prev && /\/pay$/.test(b.location), 'retry ' + (i + 1) + ' starts a new payment at once: ' + msgOf(b));
       const p = await openPay(b.location);
-      ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p.location), 'retry ' + (i + 1) + ' opens a new invoice: ' + p.location + ' ' + msgOf(p));
+      ok(/^https:\/\/nowpayments\.io\/payment\?iid=/.test(p.location), 'retry ' + (i + 1) + ' opens a new invoice: ' + p.location + ' ' + msgOf(p));
       prev = id;
     }
     ok(!/5 payments/.test(JSON.stringify(live())), 'the old limit message is gone');
@@ -311,10 +309,10 @@ async function withInvoice(db, api, r) {
     ok(/Payment cancelled/.test(msgOf(c8)), 'cancel the eighth');
     const b9 = await post('pkg_20');
     const p9 = await openPay(b9.location);
-    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test(p9.location), 'the ninth page opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\?iid=/.test(p9.location), 'the ninth page opens');
     await request('POST', '/wallet/orders/' + idOf(b9) + '/cancel', { form: {} });
     const b10 = await post('pkg_5');
-    ok(/^https:\/\/nowpayments\.io\/payment\/\?iid=/.test((await openPay(b10.location)).location), 'the tenth page opens');
+    ok(/^https:\/\/nowpayments\.io\/payment\?iid=/.test((await openPay(b10.location)).location), 'the tenth page opens');
     await request('POST', '/wallet/orders/' + idOf(b10) + '/cancel', { form: {} });
     const before11 = api.invoices.size;
     const b11 = await post('pkg_10', 'USDT');

@@ -7,8 +7,8 @@
 //   POST /api/payments/webhook/nowpayments NOWPayments notifications (signature-checked hints;
 //                                          lib/nowpayments.js confirms each payment through
 //                                          NOWPayments' API before crediting)
-//   GET  /wallet/orders/:id/pay            creates the NOWPayments invoice and shows the order page
-//                                          with the price and fees; again, opens NOWPayments' page
+//   GET  /wallet/orders/:id/pay            creates the NOWPayments invoice (or reuses the open one)
+//                                          and opens NOWPayments' page in the same tab
 //   POST /wallet/orders/:id/cancel         the player gives up on a payment and can start again
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
@@ -187,7 +187,7 @@ async function handle(ctx) {
           const e = await np.checkoutEstimate(order);
           if (e) await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (o && o.nowpayments?.invoiceId === order.nowpayments.invoiceId) { np.addEstimate(o, e); saveDb(d); } });
         }
-        return redirect(res, live), true;
+        return redirect(res, np.pageUrl(live)), true;
       }
       if (order.nowpayments?.invoiceId) return back('This crypto invoice can no longer be opened from here. A payment you already sent on it is still checked and added once NOWPayments confirms it; to pay again, start a new purchase from the wallet.');
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
@@ -196,11 +196,13 @@ async function handle(ctx) {
       let min = np.knownMinimum(k?.id);
       if (k && min === null) { try { min = await np.refreshMinimum(k.id); } catch { min = null; } }
       // Under NOWPayments' minimum for the coin (known, or NOWPayments refused the invoice for it):
-      // no payment is started. The order page says so and offers the other coins and larger
-      // packages (lib/paymenthtml.js). The minimum always comes from NOWPayments.
+      // no payment is started. The buyer goes back to the Wallet pop-up with a short message and
+      // the package still picked; the order (in Your orders) reads "No payment started"
+      // (lib/paymenthtml.js). The minimum always comes from NOWPayments.
       const tooSmall = async (cents) => {
         for (const c of np.availableCoins()) if (c.id !== k.id && np.knownMinimum(c.id) === null) { try { await np.refreshMinimum(c.id); } catch {} }
         await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o || o.status !== 'created' || o.nowpayments?.invoiceId) return; o.nowpaymentsMinimum = { coin: k.id, minCents: cents ?? null, at: new Date().toISOString() }; saveDb(d); });
+        if (['tokens', 'giftcard'].includes(order.kind)) return redirect(res, '/wallet?buy=1' + (order.packageId ? '&package=' + encodeURIComponent(order.packageId) : '') + '&msg=' + encodeURIComponent(np.minimumText(k, cents))), true;
         return back('');
       };
       if (k && np.belowMinimum(order, min)) return tooSmall(min);
@@ -225,10 +227,10 @@ async function handle(ctx) {
         return stillWaiting(o) ? np.openInvoice(o) : null;
       });
       if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
-      // The buyer pays every fee: before NOWPayments' page opens, the order page shows the price,
-      // its value in the coin and that NOWPayments' fee and the network fees come on top
-      // ("Continue to NOWPayments" comes back here and opens the invoice).
-      return back('');
+      // Straight to NOWPayments' page in this tab (owner request, October 2026: no TokenBlox page in
+      // between). Its estimate, taken with the invoice seconds ago, is the price a payment is checked
+      // against (np.priceReference); NOWPayments shows the total with its fees before the buyer pays.
+      return redirect(res, np.pageUrl(url2)), true;
     }
     // An order made with a provider that was removed (Xsolla, PayDo, Plisio) never opens a payment page again.
     if (payments.RETIRED[order.provider]) return back(order.status === 'created' ? payments.discontinued(order) : '');

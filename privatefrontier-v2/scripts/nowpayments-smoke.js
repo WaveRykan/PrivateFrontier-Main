@@ -168,7 +168,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
         on();
         const pop5 = String(require('../lib/v9html').tokenPopup(db, U(db, ALPHA)));
         ok(ALL.every((id) => pop5.includes('value="nowpayments:' + id + '"')), 'with every wallet set, the pop-up offers all five');
-        for (const k of np.COINS) ok(pop5.includes('<b>' + k.label + '</b><small>' + k.network + '</small>'), 'the pop-up names ' + k.label + ' with its network (' + k.network + ')');
+        for (const k of np.COINS) ok(pop5.includes('<b>' + k.label + '</b><small data-network="' + k.network + '">' + k.network + '</small>'), 'the pop-up names ' + k.label + ' with its network (' + k.network + ')');
       } finally { fa.tokenSalesActive = real; }
     }
     on();
@@ -237,6 +237,10 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     ok(r.order, 'an owner deposit: ' + JSON.stringify(r.error));
     const bad = (answer) => np.createInvoice(r.order, U(db, OWNER), { fetchImpl: async () => ({ status: 200, text: async () => JSON.stringify(answer) }) });
     ok(/refused/.test((await bad({ id: '123', invoice_url: 'https://evil.example/pay' })).error), 'an invoice page on another host is refused');
+    // NOWPayments' invoice address /payment/?iid=… answers 301 to plain http, which the checkout
+    // form's form-action refuses: the browser is sent to /payment?iid=…, which answers directly.
+    eq(np.pageUrl('https://nowpayments.io/payment/?iid=4522625843'), 'https://nowpayments.io/payment?iid=4522625843', 'the browser is sent to NOWPayments\' page without the trailing slash (no plain-http redirect)');
+    eq([np.pageUrl('https://nowpayments.io/payment?iid=1'), np.pageUrl('https://sandbox.nowpayments.io/payment/?iid=2'), np.pageUrl('https://evil.example/payment/?iid=3'), np.pageUrl('http://nowpayments.io/payment/?iid=4'), np.pageUrl('not a url')], ['https://nowpayments.io/payment?iid=1', 'https://sandbox.nowpayments.io/payment?iid=2', 'https://evil.example/payment/?iid=3', 'http://nowpayments.io/payment/?iid=4', 'not a url'], 'only NOWPayments\' https addresses are changed');
     ok(/another order/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', order_id: 'ord_0000000000000000' })).error), 'an answer for another order is refused');
     ok(/another coin/.test((await bad({ id: '123', invoice_url: 'https://nowpayments.io/payment/?iid=123', pay_currency: 'eth' })).error), 'an answer with another coin is refused');
     const leak = await np.createInvoice(r.order, U(db, OWNER), { fetchImpl: async () => ({ status: 401, text: async () => JSON.stringify({ message: 'bad key ' + API_KEY }) }) });
