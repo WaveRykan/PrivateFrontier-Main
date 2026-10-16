@@ -1,8 +1,12 @@
 'use strict';
-// NOWPayments (lib/nowpayments.js): the pieces on their own. No network, no real money:
-// stand-ins answer for api.nowpayments.io and for two Bitcoin APIs, and data/db.json is never touched.
+// NOWPayments (lib/nowpayments.js): the pieces on their own, for all five payment options (BTC,
+// USDT ERC-20, SOL, USDC on Solana, USDT on Solana). No network, no real money: stand-ins answer
+// for api.nowpayments.io, two Bitcoin APIs, an Ethereum node and Helius (Solana), and data/db.json
+// is never touched.
 //   1. Configuration: nothing on without the keys and PUBLIC_URL; production ignores the test API
-//      address and needs https; the payout wallets are checked.
+//      address and needs https; the payout wallets are checked per coin (the Railway variable names,
+//      the shared Solana fallback, a Solana token account or mint refused), and a coin without a
+//      wallet is never offered or ordered.
 //   2. Amounts: exact decimal text from JSON (exponents, many decimals), no floating point.
 //   3. Notification signatures: NOWPayments' Node, PHP and Python spellings are accepted with the
 //      secret; a wrong secret, a changed body, a missing or malformed header are refused.
@@ -19,11 +23,19 @@
 //   9. The job: one run at a time; a payment unfinished after 7 days goes to the owner once.
 //  10. Owner tools refuse anyone else, and check their input.
 //  11. Holdings read NOWPayments' payout wallets and leave out money owed back.
-//  12. Customer-paid fees end to end, Bitcoin and USDT ERC-20 each on its own: a $10 package is
-//      paid as $10 plus every fee, credits exactly 10 Tokens, and settles at exactly $10 once the
-//      $10 is proven to have reached the wallet on its chain; the buyer's fees never touch the
-//      books; a payment short of the fees buys nothing; a shortfall NOWPayments forwards is booked
-//      as a provider fee and the owner is told.
+//  12. Customer-paid fees end to end, each of the five options on its own: a $10 package is paid
+//      as $10 plus every fee, credits exactly 10 Tokens, and settles at exactly $10 once the $10 is
+//      proven to have reached the wallet on its chain; the buyer's fees never touch the books; a
+//      payment short of the fees buys nothing; a shortfall NOWPayments forwards is booked as a
+//      provider fee and the owner is told; repeated notifications and job runs never credit twice.
+//  13. Solana proof on its own (lib/solCheck.js, Helius only): mainnet, finalized in both of
+//      Helius' answers, the exact mint, the wallet as owner; a look-alike token, USDT paid for a
+//      USDC order, another owner, a failed or unfinalized transaction, Helius down or not on
+//      mainnet, answers that disagree, an old transaction or a malformed signature never settle.
+//      Paying on the wrong network (USDT ERC-20 for a USDT-on-Solana order) is never credited and is
+//      owed back in the coin really paid.
+//  14. Holdings read the Solana wallet (SOL at the lower price, USDC and USDT of their mints) and
+//      leave out money owed back.
 //
 //   node scripts/nowpayments-smoke.js
 const crypto = require('crypto');
@@ -33,7 +45,7 @@ const API_KEY = 'np-smoke-key-' + crypto.randomBytes(8).toString('hex');
 const IPN = 'np-smoke-ipn-' + crypto.randomBytes(8).toString('hex');
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'np-smoke-ledger-key-0123456789abcdef';
 process.env.PF_QUIET_SECURITY_LOG = '1';
-for (const k of ['NODE_ENV', 'NOWPAYMENTS_API_KEY', 'NOWPAYMENTS_IPN_SECRET', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_API_BASE', 'NOWPAYMENTS_IPN_IPS', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'PUBLIC_URL', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'BTC_API_URL', 'BTC_API_URL_2', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'RESERVE_USDT_ADDRESSES', 'RESERVE_BTC_ADDRESSES', 'PAYOUT_FROM_ADDRESS', 'PAYOUT_BTC_FROM_ADDRESSES']) delete process.env[k];
+for (const k of ['NODE_ENV', 'NOWPAYMENTS_API_KEY', 'NOWPAYMENTS_IPN_SECRET', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_API_BASE', 'NOWPAYMENTS_IPN_IPS', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'NOWPAYMENTS_SOL_ADDRESS', 'NOWPAYMENTS_USDC_SOL_ADDRESS', 'NOWPAYMENTS_USDT_SOL_ADDRESS', 'NOWPAYMENTS_SOLANA_ADDRESS', 'SOL_RPC_URL', 'SOL_RPC_URL_2', 'SOL_PRICE_SOURCES', 'SOL_PRICE_MAX_SPREAD_PCT', 'SOL_PRICE_TEST_BASE', 'PUBLIC_URL', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'BTC_API_URL', 'BTC_API_URL_2', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'RESERVE_USDT_ADDRESSES', 'RESERVE_BTC_ADDRESSES', 'PAYOUT_FROM_ADDRESS', 'PAYOUT_BTC_FROM_ADDRESSES']) delete process.env[k];
 
 const store = require('../lib/store');
 const np = require('../lib/nowpayments');
@@ -42,6 +54,9 @@ const journal = require('../lib/journal');
 const finance = require('../lib/finance');
 const economy = require('../lib/economy');
 const help = require('./helpers/nowpayments-api');
+const solHelp = require('./helpers/solana-rpc');
+const sol = require('../lib/sol');
+const solCheck = require('../lib/solCheck');
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -52,7 +67,11 @@ const OWNER = person(1, 'Boss', { isAdmin: true, staffRole: 'owner' });
 const ALPHA = person(11, 'Alpha');
 const NP_BTC = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
 const NP_USDT = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
-const on = () => Object.assign(process.env, { NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_PUBLIC: '1', PUBLIC_URL: 'https://tokenblox.example', NOWPAYMENTS_BTC_ADDRESS: NP_BTC, NOWPAYMENTS_USDT_ADDRESS: NP_USDT });
+// One Solana wallet for SOL, USDC and USDT on Solana (the three Railway variables hold the same address).
+const NP_SOL = solHelp.walletAddress();
+const SOL_VARS = { NOWPAYMENTS_SOL_ADDRESS: NP_SOL, NOWPAYMENTS_USDC_SOL_ADDRESS: NP_SOL, NOWPAYMENTS_USDT_SOL_ADDRESS: NP_SOL };
+const ALL = ['BTC', 'USDT', 'SOL', 'USDC_SOL', 'USDT_SOL'];
+const on = () => Object.assign(process.env, { NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_PUBLIC: '1', PUBLIC_URL: 'https://tokenblox.example', NOWPAYMENTS_BTC_ADDRESS: NP_BTC, NOWPAYMENTS_USDT_ADDRESS: NP_USDT, ...SOL_VARS });
 function world() {
   const db = store.defaultDb();
   db.users = [structuredClone(OWNER), structuredClone(ALPHA)];
@@ -98,12 +117,56 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     ok(np.enabled() && !np.live(), 'the owner test is never a live provider');
     delete process.env.NOWPAYMENTS_OWNER_TEST;
     eq(np.ipnUrl(), 'https://tokenblox.example/api/payments/webhook/nowpayments', 'the notification address');
-    ok(/NOWPAYMENTS_BTC_ADDRESS is not set/.test(np.walletProblem()), 'missing payout wallets are named');
+    ok(/No payout wallet is set .*NOWPAYMENTS_BTC_ADDRESS.*NOWPAYMENTS_USDT_ADDRESS.*NOWPAYMENTS_SOL_ADDRESS.*NOWPAYMENTS_SOLANA_ADDRESS.*NOWPAYMENTS_USDC_SOL_ADDRESS.*NOWPAYMENTS_USDT_SOL_ADDRESS/.test(np.walletProblem()), 'missing payout wallets are named: ' + np.walletProblem());
+    eq(np.availableCoins(), [], 'no wallet, no coin offered');
     process.env.NOWPAYMENTS_BTC_ADDRESS = 'bc1qnotanaddress';
     process.env.NOWPAYMENTS_USDT_ADDRESS = '0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
     ok(/not a valid Bitcoin/.test(np.walletProblem()) && /not a valid Ethereum/.test(np.walletProblem()), 'a typo in either wallet is caught (the USDT one fails its checksum)');
     on();
-    eq([np.walletProblem(), np.walletAddress('BTC'), np.walletAddress('USDT')], ['', NP_BTC, NP_USDT.toLowerCase()], 'valid wallets');
+    eq([np.walletProblem(), np.walletAddress('BTC'), np.walletAddress('USDT'), np.walletAddress('SOL'), np.walletAddress('USDC_SOL'), np.walletAddress('USDT_SOL')], ['', NP_BTC, NP_USDT.toLowerCase(), NP_SOL, NP_SOL, NP_SOL], 'valid wallets; the three Solana coins share one wallet');
+    eq(np.availableCoins().map((k) => k.id), ALL, 'all five options are offered');
+    // The Railway variable names, exactly: what each coin reads.
+    eq(np.walletReport().map((r) => [r.id, r.variable]), [['BTC', 'NOWPAYMENTS_BTC_ADDRESS'], ['USDT', 'NOWPAYMENTS_USDT_ADDRESS'], ['SOL', 'NOWPAYMENTS_SOL_ADDRESS'], ['USDC_SOL', 'NOWPAYMENTS_USDC_SOL_ADDRESS'], ['USDT_SOL', 'NOWPAYMENTS_USDT_SOL_ADDRESS']], 'each coin reads its own variable');
+    eq(np.COINS.map((k) => [k.id, k.code, k.network]), [['BTC', 'btc', 'Bitcoin network'], ['USDT', 'usdterc20', 'Ethereum network (ERC-20)'], ['SOL', 'sol', 'Solana network'], ['USDC_SOL', 'usdcsol', 'Solana network (SPL token)'], ['USDT_SOL', 'usdtsol', 'Solana network (SPL token)']], 'NOWPayments\' currency codes and the network each coin is paid on');
+    eq([np.coin('USDC_SOL').mint, np.coin('USDT_SOL').mint, np.coin('SOL').mint], ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', null], 'the only USDC and USDT mints that count on Solana');
+    for (const k of Object.keys(SOL_VARS)) delete process.env[k];
+    process.env.NOWPAYMENTS_SOLANA_ADDRESS = NP_SOL;
+    eq([np.walletAddress('SOL'), np.walletAddress('USDC_SOL'), np.walletAddress('USDT_SOL'), np.walletReport()[2].variable], [NP_SOL, NP_SOL, NP_SOL, 'NOWPAYMENTS_SOLANA_ADDRESS'], 'or one shared NOWPAYMENTS_SOLANA_ADDRESS for all three');
+    const other = solHelp.walletAddress();
+    process.env.NOWPAYMENTS_USDC_SOL_ADDRESS = other;
+    ok(np.walletAddress('USDC_SOL') === other && np.walletAddress('SOL') === NP_SOL && /different payout addresses/.test(np.walletProblem()), 'a per-coin variable wins over the shared one, and different Solana addresses are pointed out');
+    delete process.env.NOWPAYMENTS_SOLANA_ADDRESS; delete process.env.NOWPAYMENTS_USDC_SOL_ADDRESS;
+    const ata = solHelp.offCurveAddress();
+    for (const [bad, why] of [[ata, /program-derived/], [sol.MINTS.USDC_SOL, /token mint/], ['11111111111111111111111111111111', /program/], ['0OIl' + NP_SOL.slice(4), /not a Solana address/], [NP_USDT, /not a Solana address/]]) {
+      process.env.NOWPAYMENTS_SOL_ADDRESS = bad;
+      ok(!np.walletAddress('SOL') && why.test(np.walletProblem()) && /NOWPAYMENTS_SOL_ADDRESS is not a valid Solana wallet address/.test(np.walletProblem()), 'a bad Solana wallet is refused: ' + np.walletProblem());
+    }
+    ok(sol.signatureOk(help.solSignature()) && !sol.signatureOk('0x' + 'ab'.repeat(32)) && !sol.signatureOk('ab'.repeat(32)) && !sol.signatureOk(NP_SOL), 'a Solana transaction signature is base58 of 64 bytes (never a hex hash or an address)');
+    delete process.env.NOWPAYMENTS_SOL_ADDRESS;
+    eq(np.availableCoins().map((k) => k.id), ['BTC', 'USDT'], 'without the Solana wallet only Bitcoin and USDT ERC-20 are offered');
+    {
+      const db = world(), fa = require('../lib/financeAdmin'), real = fa.tokenSalesActive;
+      fa.tokenSalesActive = () => true;
+      try {
+        ok(/not available right now/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'SOL', termsVersion: 'test' }).error || ''), 'an order in a coin without its wallet is refused');
+        const pop = String(require('../lib/v9html').tokenPopup(db, U(db, ALPHA)));
+        ok(pop.includes('value="nowpayments:BTC"') && !pop.includes('value="nowpayments:SOL"') && !pop.includes('value="nowpayments:USDC_SOL"'), 'and not shown in the Buy pop-up');
+        on();
+        const pop5 = String(require('../lib/v9html').tokenPopup(db, U(db, ALPHA)));
+        ok(ALL.every((id) => pop5.includes('value="nowpayments:' + id + '"')), 'with every wallet set, the pop-up offers all five');
+        for (const k of np.COINS) ok(pop5.includes('<b>' + k.label + '</b><small>' + k.network + '</small>'), 'the pop-up names ' + k.label + ' with its network (' + k.network + ')');
+      } finally { fa.tokenSalesActive = real; }
+    }
+    on();
+    // Helius only: SOL_RPC_URL; a second provider is never read.
+    ok(!solCheck.configured() && /SOL_RPC_URL/.test(solCheck.setupProblem()), 'Solana proof is off without SOL_RPC_URL');
+    process.env.SOL_RPC_URL_2 = 'https://solana.quicknode.example/key';
+    ok(!solCheck.configured(), 'SOL_RPC_URL_2 alone does nothing (it is not read)');
+    process.env.SOL_RPC_URL = 'https://mainnet.helius-rpc.com/?api-key=abc';
+    ok(solCheck.configured() && solCheck.rpcUrl() === 'https://mainnet.helius-rpc.com/?api-key=abc' && np.proofReady('SOL') && np.proofReady('USDC_SOL') && np.proofReady('USDT_SOL'), 'SOL_RPC_URL (Helius) alone is enough for all three Solana coins');
+    process.env.SOL_RPC_URL = 'http://mainnet.helius-rpc.com/?api-key=abc';
+    ok(!solCheck.configured(), 'Helius over plain http is refused');
+    delete process.env.SOL_RPC_URL; delete process.env.SOL_RPC_URL_2;
   }
 
   // ---------------- 2. amounts ----------------
@@ -244,6 +307,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     };
     const btcTx = (txid, outs, { confirmed = true, height = 900000 } = {}) => chainTx.set(txid, { txid, vin: [{ txid: 'aa'.repeat(32), vout: 0, prevout: { scriptpubkey_address: 'bc1qnowpaymentshot', value: 999999 } }], vout: outs.map(([a, v]) => ({ scriptpubkey_address: a, scriptpubkey_type: 'v0_p2wpkh', value: v })), fee: 500, status: confirmed ? { confirmed: true, block_height: height, block_hash: 'bb'.repeat(32), block_time: Math.floor(Date.now() / 1000) } : { confirmed: false } });
     const runSync = (nowMs) => np.sync(() => db, () => {}, { fetchImpl: async (url, opts) => (String(url).startsWith('http://127.0.0.1:1/') ? btcFetch(url, opts) : api.fetchImpl(url, opts)), nowMs });
+    ok(!np.proofReady('SOL') && !np.proofReady('USDC_SOL'), 'Solana proof needs SOL_RPC_URL (never the Ethereum or Bitcoin checks)');
     let t = Date.now();
     const later = () => (t += 3 * 60000);
     const o1 = await order(db, api, 'BTC');
@@ -354,10 +418,12 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
   }
 
   // ---------------- 12. customer-paid fees end to end, each coin on its own ----------------
-  for (const id of ['BTC', 'USDT']) {
+  const SHORT = { BTC: '0.00000160', USDT: '0.100000', SOL: '0.000800000', USDC_SOL: '0.100000', USDT_SOL: '0.100000' };
+  for (const id of ALL) {
     const db = world();
     db.settings.finance.packages = [{ id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }];
-    const code = id === 'BTC' ? 'btc' : 'usdterc20', q = help.quoteText(1000, code), coinName = id === 'BTC' ? 'Bitcoin' : 'USDT';
+    const k = np.coin(id), code = k.code, q = help.quoteText(1000, code), coinName = k.label;
+    const solRpc = solHelp.solanaRpc();
     // The blockchain each coin settles on (stand-ins: two Bitcoin APIs; one Ethereum node).
     const chain = new Map();
     const res = (status, body) => ({ ok: status === 200, status, json: async () => body, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
@@ -371,6 +437,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
         const result = method === 'eth_chainId' ? '0x1' : method === 'eth_blockNumber' ? '0x' + (1000).toString(16) : method === 'eth_getTransactionReceipt' ? (t ? t.receipt : null) : method === 'eth_getBlockByNumber' ? { number: params[0], timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) } : null;
         return res(200, { jsonrpc: '2.0', id: rid, result });
       }
+      if (u.host === '127.0.0.1:3') return solRpc.fetchImpl(url, opts);
       if (u.host === '127.0.0.1:1') {
         const p = u.pathname.slice(2);
         if (p === '/blocks/tip/height') return res(200, '900100');
@@ -379,13 +446,14 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       }
       return realFetch(url, opts);
     };
-    Object.assign(process.env, { BTC_API_URL: 'http://127.0.0.1:1/a', BTC_API_URL_2: 'http://127.0.0.1:1/b', ETH_RPC_URL: 'http://127.0.0.1:2/' });
+    Object.assign(process.env, { BTC_API_URL: 'http://127.0.0.1:1/a', BTC_API_URL_2: 'http://127.0.0.1:1/b', ETH_RPC_URL: 'http://127.0.0.1:2/', SOL_RPC_URL: solRpc.env.SOL_RPC_URL });
     // NOWPayments' payout reaches the wallet with exactly what it reported forwarding.
     const toWallet = (rec) => {
-      if (id === 'BTC') chain.set(rec.payout_hash, { txid: rec.payout_hash, vin: [{ txid: 'aa'.repeat(32), vout: 0, prevout: { scriptpubkey_address: 'bc1qnowpaymentshot', value: 99999999 } }], vout: [{ scriptpubkey_address: NP_BTC, scriptpubkey_type: 'v0_p2wpkh', value: Number(np.units(String(rec.outcome_amount)) / 10n ** 10n) }], fee: 300, status: { confirmed: true, block_height: 900000, block_hash: 'bb'.repeat(32), block_time: Math.floor(Date.now() / 1000) } });
+      if (k.chain === 'sol') solRpc.put(rec.payout_hash, solRpc.tx(rec.payout_hash, { to: NP_SOL, mint: k.mint, amount: np.units(String(rec.outcome_amount)) / 10n ** BigInt(18 - k.decimals) }));
+      else if (id === 'BTC') chain.set(rec.payout_hash, { txid: rec.payout_hash, vin: [{ txid: 'aa'.repeat(32), vout: 0, prevout: { scriptpubkey_address: 'bc1qnowpaymentshot', value: 99999999 } }], vout: [{ scriptpubkey_address: NP_BTC, scriptpubkey_type: 'v0_p2wpkh', value: Number(np.units(String(rec.outcome_amount)) / 10n ** 10n) }], fee: 300, status: { confirmed: true, block_height: 900000, block_hash: 'bb'.repeat(32), block_time: Math.floor(Date.now() / 1000) } });
       else chain.set(rec.payout_hash.toLowerCase(), { receipt: { transactionHash: rec.payout_hash, status: '0x1', blockNumber: '0x' + (980).toString(16), logs: [{ address: usdtCheck.USDT_CONTRACT, topics: [usdtCheck.TRANSFER_TOPIC, usdtCheck.topicFor('0x' + '22'.repeat(20)), usdtCheck.topicFor(NP_USDT)], data: '0x' + (np.units(String(rec.outcome_amount)) / 10n ** 12n).toString(16).padStart(64, '0'), removed: false }] } });
     };
-    const sync = (mins) => np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:1/') ? globalThis.fetch(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + mins * 60000 });
+    const sync = (mins) => np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:') ? globalThis.fetch(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + mins * 60000 });
     try {
       ok(np.proofReady(id), coinName + ': the settlement check reads its chain');
       // The pop-up and the order page say who pays the fees before anything is sent.
@@ -408,6 +476,11 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       toWallet(rec);
       await sync(6);
       eq([o2.status, finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, ALPHA.id).funded_pending], ['cleared', 1000, 0], coinName + ': exactly 10 Tokens, settled and usable');
+      // The same payment again (notification resent, the job run again): never a second credit.
+      ipn(db, { ...rec, updated_at: new Date(Date.now() + 1000).toISOString() });
+      np.paymentsOf(o2).forEach((x) => { delete x.done; });
+      await sync(7);
+      eq([finance.poolBalances(db, ALPHA.id).funded, db.finance.paymentEvents.filter((e) => e.eventId === 'nowpayments:' + rec.payment_id + ':paid').length, db.finance.paymentEvents.filter((e) => e.eventId.startsWith('nowpayments:' + rec.payment_id + ':settled')).length], [1000, 1, 1], coinName + ': a repeated notification and another job run credit and settle nothing more');
       ok(o2.settledAt && o2.nowpayments.proof?.state === 'verified', coinName + ': settled only after the $10 was proven on its chain: ' + o2.nowpayments.proof?.reason);
       eq([o2.nowpayments.fee.feeCents, o2.nowpayments.fee.buyerFee], [0, np.unitsText(np.units(q.total) - np.units(q.price))], coinName + ': TokenBlox\'s cost $0; the buyer\'s fees are recorded as the buyer\'s');
       eq([journal.balance(db, 'provider:nowpayments:settled'), journal.balance(db, 'provider:nowpayments:clearing'), journal.balance(db, 'expense:provider_fees')], [1000, 0, 0], coinName + ': TokenBlox received exactly $10; no fee is booked against it');
@@ -417,7 +490,7 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       ok(view.includes(String(rec.pay_amount)) && /price plus fees/.test(view) && /: NOWPayments&#39;? ?service fee|NOWPayments' service fee and the network fees/.test(view), coinName + ': after paying, the order page shows the total sent and the fees in it');
       // NOWPayments forwards less than the price: TokenBlox's cost, booked openly, owner told.
       const o3 = await order(db, api, id);
-      const shortRec = api.pay(o3, { shortfall: id === 'BTC' ? '0.00000160' : '0.100000' });
+      const shortRec = api.pay(o3, { shortfall: SHORT[id] });
       ipn(db, shortRec);
       toWallet(shortRec);
       await sync(9);
@@ -428,8 +501,127 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
       eq(economy.backingIssues(db), [], coinName + ': every Token is backed');
     } finally {
       globalThis.fetch = realFetch;
-      for (const k of ['BTC_API_URL', 'BTC_API_URL_2', 'ETH_RPC_URL']) delete process.env[k];
+      for (const v of ['BTC_API_URL', 'BTC_API_URL_2', 'ETH_RPC_URL', 'SOL_RPC_URL']) delete process.env[v];
     }
+  }
+
+  // ---------------- 13. Solana proof on Helius alone (lib/solCheck.js) ----------------
+  {
+    const rpc = solHelp.solanaRpc({ base: 'http://127.0.0.1:4' });
+    process.env.SOL_RPC_URL = rpc.env.SOL_RPC_URL;
+    const notBeforeMs = Date.now() - 60000;
+    const USDC = sol.MINTS.USDC_SOL, USDT = sol.MINTS.USDT_SOL;
+    const prove = (sig, id, f = rpc.fetchImpl) => { const k = np.coin(id); return solCheck.prove(sig, { address: NP_SOL, mint: k.mint, decimals: k.decimals, unit: k.unit, notBeforeMs, fetchImpl: f }); };
+    const put = (t) => { const sig = help.solSignature(); rpc.put(sig, rpc.tx(sig, t)); return sig; };
+    const rejects = async (fn, re, m) => { let e = null; try { await fn(); } catch (err) { e = err; } ok(e && re.test(e.message), m + ': ' + (e && e.message)); };
+    let r = await prove(put({ to: NP_SOL, amount: 80000000 }), 'SOL');
+    eq([r.state, r.units], ['verified', np.units('0.08')], 'SOL: 0.08 SOL into the wallet, finalized: ' + r.reason);
+    const usdcSig = put({ to: NP_SOL, mint: USDC, amount: 10000000 });
+    r = await prove(usdcSig, 'USDC_SOL');
+    eq([r.state, r.units], ['verified', np.units('10')], 'USDC on Solana: 10 USDC of the real mint to the wallet');
+    r = await prove(put({ to: NP_SOL, mint: USDT, amount: 10000000 }), 'USDT_SOL');
+    eq([r.state, r.units], ['verified', np.units('10')], 'USDT on Solana: 10 USDT of the real mint to the wallet');
+    ok(['getGenesisHash', 'getTransaction', 'getSignatureStatuses'].every((m) => rpc.state.calls.includes(m)), 'Helius is asked for mainnet, the transaction and its finality');
+    r = await prove(usdcSig, 'USDT_SOL');
+    ok(r.state === 'rejected' && /pays nothing in USDT \(mint Es9v/.test(r.reason), 'USDC sent where USDT was ordered: refused');
+    r = await prove(usdcSig, 'SOL');
+    eq(r.state, 'rejected', 'a token transfer is never SOL');
+    r = await prove(put({ to: NP_SOL, mint: solHelp.walletAddress(), amount: 10000000 }), 'USDC_SOL');
+    ok(r.state === 'rejected' && /pays nothing/.test(r.reason), 'a look-alike "USDC" (another mint): refused');
+    r = await prove(put({ to: NP_SOL, mint: USDC, amount: 10000000, programId: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' }), 'USDC_SOL');
+    eq(r.state, 'rejected', 'the right mint under another token program: refused');
+    r = await prove(put({ to: NP_SOL, owner: solHelp.walletAddress(), mint: USDC, amount: 10000000 }), 'USDC_SOL');
+    eq(r.state, 'rejected', 'a token account owned by someone else: refused');
+    r = await prove(put({ to: solHelp.walletAddress(), amount: 80000000 }), 'SOL');
+    eq(r.state, 'rejected', 'SOL to another wallet: refused');
+    r = await prove(put({ to: NP_SOL, amount: 80000000, err: { InstructionError: [0, 'Custom'] } }), 'SOL');
+    ok(r.state === 'rejected' && /failed/.test(r.reason), 'a failed transaction: refused');
+    r = await prove(put({ to: NP_SOL, amount: 80000000, blockTime: Math.floor((notBeforeMs - 3 * 3600000) / 1000) }), 'SOL');
+    ok(r.state === 'rejected' && /older than the order/.test(r.reason), 'a transaction older than the order: refused');
+    r = await prove(help.solSignature(), 'SOL');
+    eq(r.state, 'pending', 'not finalized yet (Helius does not have it at finalized): waits');
+    let sig = put({ to: NP_SOL, amount: 80000000 });
+    rpc.statuses.set(sig, { slot: 300000000, err: null, confirmationStatus: 'confirmed' });
+    eq((await prove(sig, 'SOL')).state, 'pending', 'its status is only "confirmed": waits');
+    rpc.statuses.set(sig, null);
+    eq((await prove(sig, 'SOL')).state, 'pending', 'no status: waits');
+    rpc.statuses.set(sig, { slot: 299999999, err: null, confirmationStatus: 'finalized' });
+    eq((await prove(sig, 'SOL')).state, 'error', 'Helius\'s two answers disagree on the slot: not settled');
+    rpc.statuses.set(sig, { slot: 300000000, err: { InstructionError: [0, 'x'] }, confirmationStatus: 'finalized' });
+    eq((await prove(sig, 'SOL')).state, 'rejected', 'its status shows an error: refused');
+    for (const bad of ['0x' + 'ab'.repeat(32), 'ab'.repeat(32), NP_SOL, '']) eq((await prove(bad, 'SOL')).state, 'rejected', 'not a Solana signature (' + (bad.slice(0, 10) || 'empty') + '): refused');
+    rpc.state.down = true;
+    await rejects(() => prove(usdcSig, 'USDC_SOL'), /Helius answered HTTP 503/, 'Helius down: no answer, never a success');
+    rpc.state.down = false;
+    await rejects(() => prove(usdcSig, 'USDC_SOL', async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }), /did not answer within 10 seconds/, 'Helius slow: no answer');
+    await rejects(() => prove(usdcSig, 'USDC_SOL', async () => { throw new Error('connect ECONNREFUSED ' + rpc.env.SOL_RPC_URL); }), /\[rpc\]/, 'the Helius address (with its API key) never appears in an error');
+    const dev = solHelp.solanaRpc({ base: 'http://127.0.0.1:5' });
+    dev.state.genesis = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+    process.env.SOL_RPC_URL = dev.env.SOL_RPC_URL;
+    const devSig = help.solSignature(); dev.put(devSig, dev.tx(devSig, { to: NP_SOL, amount: 80000000 }));
+    await rejects(() => prove(devSig, 'SOL', dev.fetchImpl), /not a Solana mainnet endpoint/, 'a devnet endpoint (free test SOL) is refused');
+    process.env.SOL_RPC_URL = rpc.env.SOL_RPC_URL;
+    ok(!np.sameHash(np.coin('SOL'), devSig, devSig.toLowerCase()) && np.sameHash(np.coin('BTC'), 'AB'.repeat(32), 'ab'.repeat(32)), 'Solana signatures are compared exactly (case matters); hex hashes are not');
+
+    // Through the job: a payout in the wrong token is set aside; Helius down leaves it unsettled.
+    const db = world();
+    const sync = (mins) => np.sync(() => db, () => {}, { fetchImpl: (url, o2) => (String(url).startsWith('http://127.0.0.1:4') ? rpc.fetchImpl(url, o2) : api.fetchImpl(url, o2)), nowMs: Date.now() + mins * 60000 });
+    const o = await order(db, api, 'USDC_SOL');
+    eq([o.cryptoCoin, o.nowpayments.payCurrency, api.invoices.get(o.nowpayments.invoiceId).pay_currency], ['USDC_SOL', 'usdcsol', 'usdcsol'], 'the invoice asks for USDC on Solana (usdcsol)');
+    const rec = api.pay(o, {});
+    ipn(db, rec);
+    rpc.put(rec.payout_hash, rpc.tx(rec.payout_hash, { to: NP_SOL, mint: USDT, amount: 10000000 }));
+    await sync(3);
+    ok(o.status === 'captured' && !o.settledAt && /pays nothing in USDC/.test(o.nowpayments.settleBlocked?.reason || ''), 'credited from NOWPayments\' answer, but the payout moved USDT, not USDC: set aside, not settled');
+    ok(/Enter the Solana transaction signature/.test(np.confirmReceived(db, U(db, OWNER), o.id, '0x' + 'ab'.repeat(32), 'Checked the Solana wallet on Solscan').error || ''), 'the owner\'s confirmation needs a Solana signature, not a hex hash');
+    const mine = help.solSignature();
+    ok(np.confirmReceived(db, U(db, OWNER), o.id, mine, 'Checked the Solana wallet on Solscan').ok && o.nowpayments.receivedConfirmed.txid === mine, 'a Solana signature is kept exactly as typed (case matters)');
+    const o2 = await order(db, api, 'SOL');
+    const rec2 = api.pay(o2, {});
+    ipn(db, rec2);
+    rpc.put(rec2.payout_hash, rpc.tx(rec2.payout_hash, { to: NP_SOL, amount: Number(np.units(String(rec2.outcome_amount)) / 10n ** 9n) }));
+    rpc.state.down = true;
+    await sync(6);
+    ok(o2.status === 'captured' && !o2.settledAt && o2.nowpayments.proof?.state === 'error' && !o2.nowpayments.settleBlocked, 'Helius down: the payment stays unsettled (nothing assumed), and is checked again later: ' + o2.nowpayments.proof?.reason);
+    eq([Boolean(o.settledAt), journal.balance(db, 'provider:nowpayments:settled')], [true, 1299], 'only the payment the owner confirmed settled while Helius was down');
+    rpc.state.down = false;
+    await sync(9);
+    ok(o2.settledAt && o2.nowpayments.proof.state === 'verified', 'once Helius answers, it settles');
+    // Paid on the wrong network: USDT on Ethereum for a USDT-on-Solana order.
+    const o3 = await order(db, api, 'USDT_SOL');
+    const wrong = api.pay(o3, { coinCode: 'usdterc20' });
+    ipn(db, wrong);
+    await sync(12);
+    ok(o3.status === 'created' && /Paid in usdterc20, not usdtsol/.test(np.paymentsOf(o3)[0].review || ''), 'USDT sent on Ethereum for a Solana order: never credited');
+    eq(np.owedOf(o3).map((x) => [x.coin, x.kind]), [['USDT', 'review']], 'it is owed back in the coin really paid (USDT on Ethereum)');
+    const rec4 = api.pay(o3, { coinCode: 'usdcsol' });
+    ipn(db, rec4);
+    await sync(15);
+    ok(o3.status === 'created' && /Paid in usdcsol, not usdtsol/.test(np.paymentsOf(o3)[1].review || ''), 'USDC for a USDT order (same network, another coin): never credited');
+    eq(journal.verify(db), [], 'the books balance');
+    delete process.env.SOL_RPC_URL;
+  }
+
+  // ---------------- 14. holdings: the Solana wallet ----------------
+  {
+    const holdings = require('../lib/holdings');
+    const rpc = solHelp.solanaRpc({ base: 'http://127.0.0.1:6' });
+    Object.assign(process.env, rpc.env);
+    eq(holdings.sources(), ['sol_wallets'], 'the Solana wallet is read once SOL_RPC_URL (Helius) is set');
+    rpc.wallets.set(NP_SOL, { lamports: 2000000000, tokens: { [sol.MINTS.USDC_SOL]: 30000000, [sol.MINTS.USDT_SOL]: 20500000 } });
+    const db = world();
+    const o = await order(db, api, 'USDC_SOL');
+    o.nowpayments.owedBack = [{ id: 'owe_test', paymentId: '1', coin: 'USDC_SOL', amount: '5', kind: 'overpaid', status: 'open', recordedAt: new Date().toISOString() }];
+    let h = await holdings.check(() => db, () => {}, { fetchImpl: rpc.fetchImpl, nowMs: Date.now() });
+    const s1 = h.sources.find((x) => x.key === 'sol_wallets');
+    eq([s1.ok, s1.cents], [true, 25000 + 3000 + 2050 - 500], '2 SOL at $125 (the lower price) + 30 USDC + 20.50 USDT, less 5 USDC owed back: ' + s1.detail);
+    rpc.prices.kraken = '140.00';
+    h = await holdings.check(() => db, () => {}, { fetchImpl: rpc.fetchImpl, nowMs: Date.now() + 11 * 60000 });
+    ok(!h.sources[0].ok && /disagree/.test(h.sources[0].error || ''), 'SOL price sources that disagree: not read (never counted)');
+    rpc.prices.kraken = '125.40'; rpc.state.down = true;
+    h = await holdings.check(() => db, () => {}, { fetchImpl: rpc.fetchImpl, nowMs: Date.now() + 22 * 60000 });
+    ok(!h.sources[0].ok && !String(h.sources[0].error).includes('api-key'), 'Helius down: not read, and its address is never shown: ' + h.sources[0].error);
+    for (const v of Object.keys(rpc.env)) delete process.env[v];
   }
 
   eq(finance.poolIssues(world()), [], 'pools fine');

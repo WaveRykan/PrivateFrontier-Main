@@ -9,6 +9,10 @@
 //                 RESERVE_BTC_ADDRESSES (optional, comma-separated), when BTC_API_URL and
 //                 BTC_API_URL_2 are set (lib/btcCheck.js). Both APIs must answer (the lower total
 //                 counts), valued at the lower of the two price sources.
+//   sol_wallets   the Solana payout wallet(s) of NOWPayments' SOL, USDC (Solana) and USDT (Solana)
+//                 (lib/nowpayments.js walletAddress), when SOL_RPC_URL (Helius) is set
+//                 (lib/solCheck.js): finalized SOL valued at the lower of two SOL price sources,
+//                 plus USDC and USDT of exactly their mints (lib/sol.js MINTS) at $1.
 // Money in those wallets that is not TokenBlox's yet is taken out: NOWPayments payments credited
 // but not settled (provider:nowpayments:clearing) and coin owed back to payers
 // (lib/nowpayments.js owedCoin). Plisio was removed (October 2026): it is no longer read; money
@@ -27,7 +31,8 @@
 const journal = require('./journal');
 
 const EVERY_MS = 10 * 60000, FRESH_MS = 30 * 60000, LOG_KEEP = 200;
-const LABELS = { usdt_wallets: 'USDT wallets (Ethereum)', btc_wallets: 'Bitcoin wallets' };
+const LABELS = { usdt_wallets: 'USDT wallets (Ethereum)', btc_wallets: 'Bitcoin wallets', sol_wallets: 'Solana wallets (SOL, USDC, USDT)' };
+const SOL_COINS = ['SOL', 'USDC_SOL', 'USDT_SOL'];
 const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 const hint = (a) => String(a).slice(0, 6) + '…' + String(a).slice(-4);
 const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
@@ -38,6 +43,7 @@ function sources() {
   const has = (fn) => { try { return fn().length > 0; } catch { return true; } };
   if (require('./usdtCheck').configured() && has(usdtAddresses)) out.push('usdt_wallets');
   if (require('./btcCheck').apisReady() && require('./btcCheck').priceSources().length >= 2 && has(btcAddresses)) out.push('btc_wallets');
+  if (require('./solCheck').configured() && has(solAddresses)) out.push('sol_wallets');
   return out;
 }
 function usdtAddresses() {
@@ -53,6 +59,17 @@ function btcAddresses() {
   if (bad) throw new Error('RESERVE_BTC_ADDRESSES has an address that is not a valid Bitcoin mainnet address (' + hint(bad) + ').');
   if (String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim() && !require('./nowpayments').walletAddress('BTC')) throw new Error('NOWPAYMENTS_BTC_ADDRESS is not a valid Bitcoin mainnet address.');
   return [...new Set([...require('./btcCheck').fromAddresses(), require('./nowpayments').walletAddress('BTC'), ...extra.map(btc.normalize)])].filter(Boolean);
+}
+// The Solana payout wallets, with the coins each one receives.
+function solAddresses() {
+  const np = require('./nowpayments'), out = new Map();
+  for (const id of SOL_COINS) {
+    const src = np.walletSource(id);
+    if (src && !np.walletAddress(id)) throw new Error(src.name + ' is not a valid Solana wallet address.');
+    const a = np.walletAddress(id);
+    if (a) out.set(a, [...(out.get(a) || []), id]);
+  }
+  return [...out.entries()].map(([address, coins]) => ({ address, coins }));
 }
 // Errors never show a URL or a key.
 function scrub(err) {
@@ -78,6 +95,26 @@ const READ = {
     const low = p && Array.isArray(p.sources) && p.sources.length >= 2 ? Math.min(...p.sources.map((s) => Number(s.cents))) : NaN;
     if (!Number.isSafeInteger(low) || low <= 0) throw new Error('No usable BTC price.');
     return { cents: Number(BigInt(sats) * BigInt(low) / 100000000n), units: BigInt(sats) * 10n ** 10n, detail: btc.btcText(sats) + ' BTC (confirmed) at ' + usd(low) + '/BTC (lower price source) · ' + addrs.map(hint).join(', ') };
+  },
+  // Each coin counts only at a wallet that receives it (so the same coin is never counted twice).
+  sol_wallets: async ({ fetchImpl }) => {
+    const solCheck = require('./solCheck'), { MINTS } = require('./sol'), np = require('./nowpayments');
+    const wallets = solAddresses();
+    const priceCents = wallets.some((w) => w.coins.includes('SOL')) ? await solCheck.lowerPriceCents({ fetchImpl }) : 0;
+    const total = { SOL: 0n, USDC_SOL: 0n, USDT_SOL: 0n };
+    for (const w of wallets) {
+      const b = await solCheck.balances(w.address, w.coins.filter((c) => MINTS[c]).map((c) => MINTS[c]), { fetchImpl });
+      if (w.coins.includes('SOL')) total.SOL += b.lamports;
+      for (const c of ['USDC_SOL', 'USDT_SOL']) if (w.coins.includes(c)) total[c] += b.tokens[MINTS[c]];
+    }
+    // Cents of each coin (rounded down) and its amount in 18-decimal units, for owed-back amounts.
+    const parts = [
+      { coin: 'SOL', cents: Number(total.SOL * BigInt(priceCents) / 1000000000n), units: total.SOL * 10n ** 9n },
+      { coin: 'USDC_SOL', cents: Number(total.USDC_SOL / 10000n), units: total.USDC_SOL * 10n ** 12n },
+      { coin: 'USDT_SOL', cents: Number(total.USDT_SOL / 10000n), units: total.USDT_SOL * 10n ** 12n }
+    ];
+    const text = (u) => np.unitsText(u);
+    return { cents: parts.reduce((a, x) => a + x.cents, 0), parts, detail: text(parts[0].units) + ' SOL' + (priceCents ? ' at ' + usd(priceCents) + '/SOL (lower price source)' : '') + ', ' + text(parts[1].units) + ' USDC, ' + text(parts[2].units) + ' USDT (finalized) · ' + wallets.map((w) => hint(w.address)).join(', ') };
   }
 };
 // Coin owed back to NOWPayments payers sits in the payout wallets but is not TokenBlox's money.
@@ -115,7 +152,7 @@ async function checkOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = globa
       try {
         const v = r.value;
         if (!Number.isSafeInteger(v.cents) || v.cents < 0) throw new Error('The reading is not a usable amount.');
-        const owed = owedCents(db, r.key === 'usdt_wallets' ? 'USDT' : 'BTC', v.cents, v.units ?? 0n);
+        const owed = Array.isArray(v.parts) ? v.parts.reduce((a, x) => a + owedCents(db, x.coin, x.cents, x.units), 0) : owedCents(db, r.key === 'usdt_wallets' ? 'USDT' : 'BTC', v.cents, v.units ?? 0n);
         return { ...s, ok: true, cents: Math.max(0, v.cents - owed), detail: String(v.detail || '').slice(0, 260) + (owed ? ' (owed back to payers taken out)' : '') };
       } catch (err) { return { ...s, error: scrub(err) }; }
     });
@@ -133,7 +170,7 @@ function status(db, p, nowMs = Date.now()) {
   const h = db.finance?.holdings || null;
   const base = { cents: null, at: h?.at || null, sources: Array.isArray(h?.sources) ? h.sources : [], configured: want };
   if (require('./sandbox').on()) return { ...base, state: 'unverified', reason: 'Sandbox: test money is not held in real wallets.' };
-  if (!want.length) return { ...base, state: 'unverified', reason: 'No real balance can be read: the USDT and Bitcoin wallets are not set up for on-chain checks.' };
+  if (!want.length) return { ...base, state: 'unverified', reason: 'No real balance can be read: the USDT, Bitcoin and Solana wallets are not set up for on-chain checks.' };
   const age = nowMs - Date.parse(h?.at || '');
   if (!(age <= FRESH_MS && age >= -60000)) return { ...base, state: 'unverified', reason: h ? 'The last reading (' + h.at + ') is older than 30 minutes.' : 'Not read yet.' };
   const got = base.sources.filter((s) => want.includes(s.key) && s.ok && Number.isSafeInteger(s.cents) && s.cents >= 0);

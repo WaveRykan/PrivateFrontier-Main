@@ -32,6 +32,7 @@ process.env.NOWPAYMENTS_API_KEY = API_KEY;
 process.env.NOWPAYMENTS_IPN_SECRET = IPN;
 process.env.PUBLIC_URL = 'https://tokenblox.example';
 process.env.NOWPAYMENTS_OWNER_TEST = '1';
+Object.assign(process.env, { NOWPAYMENTS_BTC_ADDRESS: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', NOWPAYMENTS_USDT_ADDRESS: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', NOWPAYMENTS_SOLANA_ADDRESS: '6SddU3JJ4SdjzbVAYxMnt2rtd7zT2cHvvPGNhQFAMK5J' });
 for (const k of ['NOWPAYMENTS_PUBLIC', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'BTC_API_URL', 'BTC_API_URL_2']) delete process.env[k];
 
 const APP = path.join(__dirname, '..');
@@ -255,7 +256,7 @@ async function withInvoice(db, api, r) {
   const stand = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const [status, body] = api.answer(req.method, new URL(req.url, 'http://x'), b ? JSON.parse(b) : null, req.headers); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }); });
   await new Promise((r) => stand.listen(0, '127.0.0.1', r));
   const PORT = 6900 + Math.floor(Math.random() * 800);
-  child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + stand.address().port + '/v1' } });
+  child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_BTC_ADDRESS: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', NOWPAYMENTS_USDT_ADDRESS: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', NOWPAYMENTS_SOLANA_ADDRESS: '6SddU3JJ4SdjzbVAYxMnt2rtd7zT2cHvvPGNhQFAMK5J', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + stand.address().port + '/v1' } });
   child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
   const request = (method, p, { form = null, raw = null, headers = {} } = {}) => new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : raw;

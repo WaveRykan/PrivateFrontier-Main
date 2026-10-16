@@ -57,7 +57,7 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     const port = randomPort();
     const base = 'http://127.0.0.1:' + port;
     // No card provider is connected: the Card option is drawn as "Soon" and cannot be chosen.
-    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + api.address().port + '/v1' });
+    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN, NOWPAYMENTS_OWNER_TEST: '1', NOWPAYMENTS_BTC_ADDRESS: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', NOWPAYMENTS_USDT_ADDRESS: '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359', NOWPAYMENTS_SOLANA_ADDRESS: '6SddU3JJ4SdjzbVAYxMnt2rtd7zT2cHvvPGNhQFAMK5J', NOWPAYMENTS_API_BASE: 'http://127.0.0.1:' + api.address().port + '/v1' });
     const orders = () => (JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).finance?.orders || []).map((o) => ({ id: o.id, coin: o.cryptoCoin, provider: o.provider }));
     const open = async (who) => {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, extraHTTPHeaders: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50' } });
@@ -90,6 +90,8 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(await o.page.locator('.pay-card button.pay-option').evaluate((b) => !b.name && !b.value && b.type === 'button'), 'the Soon option sends nothing');
       const cryptoGroup = await o.page.locator('#payCryptoHead').innerText();
       expect(/Crypto/.test(cryptoGroup) && /NOWPayments/.test(cryptoGroup), 'Crypto (NOWPayments) has its own group: ' + cryptoGroup);
+      const coins = await o.page.locator('button[value^="nowpayments:"]').evaluateAll((bs) => bs.map((b) => b.value.slice(12) + ' | ' + b.innerText.replace(/\s+/g, ' ').trim()));
+      expect(JSON.stringify(coins) === JSON.stringify(['BTC | ₿ Bitcoin (BTC) Bitcoin network ›', 'USDT | ₮ Tether (USDT) on Ethereum Ethereum network (ERC-20) ›', 'SOL | ◎ Solana (SOL) Solana network ›', 'USDC_SOL | $ USD Coin (USDC) on Solana Solana network (SPL token) ›', 'USDT_SOL | ₮ Tether (USDT) on Solana Solana network (SPL token) ›']), 'all five crypto options, each named with its network: ' + JSON.stringify(coins));
 
       // A browser refusal: the server takes the order (and remembers the form's one-time key), but
       // the address the browser is sent to is one the page may not continue to.

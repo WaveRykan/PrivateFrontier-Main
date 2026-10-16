@@ -1,4 +1,5 @@
-// NOWPayments (nowpayments.io) crypto payments: BTC and USDT on Ethereum (ERC-20). The only
+// NOWPayments (nowpayments.io) crypto payments: Bitcoin, USDT on Ethereum (ERC-20), and SOL, USDC
+// and USDT on Solana. The only
 // cryptocurrency payment provider (owner decision, October 2026: it replaced Plisio).
 //
 // Built from NOWPayments' published API documentation (the "NOWPayments API" Postman collection,
@@ -20,7 +21,12 @@
 //                              Token sales are closed (ownerBypass). Optional.
 //   NOWPAYMENTS_BTC_ADDRESS    the Bitcoin payout wallet set in NOWPayments (public address)
 //   NOWPAYMENTS_USDT_ADDRESS   the USDT ERC-20 payout wallet set in NOWPayments (public address)
+//   NOWPAYMENTS_SOL_ADDRESS, NOWPAYMENTS_USDC_SOL_ADDRESS, NOWPAYMENTS_USDT_SOL_ADDRESS
+//                              the Solana payout wallet set in NOWPayments for SOL, USDC (Solana) and
+//                              USDT (Solana), normally the same public address; or set only
+//                              NOWPAYMENTS_SOLANA_ADDRESS for all three (see WALLET_VARS)
 //   PUBLIC_URL                 https://tokenblox.site (already used elsewhere)
+// A coin is offered only while its payout wallet is set.
 // Optional: NOWPAYMENTS_IPN_IPS (comma list; when set, notifications from other addresses are
 // refused; NOWPayments sends its list on request). NOWPAYMENTS_API_BASE is for tests only and is
 // ignored in production.
@@ -46,14 +52,24 @@
 // once its payout transaction (payout_hash) is checked on the blockchain: it pays at least what
 // NOWPayments reported forwarding (outcome_amount) to TokenBlox's payout wallet of that coin, with
 // enough confirmations (USDT: ETH_RPC_URL [and ETH_RPC_URL_2], 12+; Bitcoin: BTC_API_URL and
-// BTC_API_URL_2, 3+). When those checks are not set up, the owner confirms the payment arrived in
+// BTC_API_URL_2, 3+; Solana: SOL_RPC_URL (Helius), finalized, exact token mint, see
+// lib/solCheck.js). When those checks are not set up, the owner confirms the payment arrived in
 // the wallet by hand (Admin → Finance → NOWPayments). Tokens become usable as usual: at once when
 // business funds cover them, otherwise after settlement plus the clearing window.
 const crypto = require('crypto');
 
+// The five payment options (owner decision, October 2026), each one coin on one network. `code` is
+// NOWPayments' API currency code (checked against NOWPayments' public currency list, October 2026);
+// `chain` picks the blockchain check; `mint` is the only Solana token mint that counts. A coin is
+// offered only while its payout wallet is set (walletAddress): without one NOWPayments would
+// convert the payment into another coin and send it to another wallet. `USDT` stays the id of
+// USDT on Ethereum (earlier orders use it).
 const COINS = [
-  { id: 'BTC', code: 'btc', label: 'Bitcoin (BTC)', symbol: '₿', network: 'Bitcoin network', decimals: 8 },
-  { id: 'USDT', code: 'usdterc20', label: 'Tether (USDT)', symbol: '₮', network: 'Ethereum network (ERC-20)', decimals: 6 }
+  { id: 'BTC', code: 'btc', unit: 'BTC', label: 'Bitcoin (BTC)', symbol: '₿', network: 'Bitcoin network', chain: 'btc', decimals: 8 },
+  { id: 'USDT', code: 'usdterc20', unit: 'USDT', label: 'Tether (USDT) on Ethereum', symbol: '₮', network: 'Ethereum network (ERC-20)', chain: 'eth', decimals: 6 },
+  { id: 'SOL', code: 'sol', unit: 'SOL', label: 'Solana (SOL)', symbol: '◎', network: 'Solana network', chain: 'sol', decimals: 9, mint: null },
+  { id: 'USDC_SOL', code: 'usdcsol', unit: 'USDC', label: 'USD Coin (USDC) on Solana', symbol: '$', network: 'Solana network (SPL token)', chain: 'sol', decimals: 6, mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+  { id: 'USDT_SOL', code: 'usdtsol', unit: 'USDT', label: 'Tether (USDT) on Solana', symbol: '₮', network: 'Solana network (SPL token)', chain: 'sol', decimals: 6, mint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' }
 ];
 const WAITING = ['waiting', 'confirming', 'confirmed', 'sending'];
 const FAILED = ['failed', 'expired'];
@@ -111,20 +127,67 @@ function ownerBypass(db, user) {
 function coin(id) { return COINS.find((c) => c.id === String(id || '').toUpperCase()) || null; }
 const coinByCode = (code) => COINS.find((c) => c.code === String(code || '').toLowerCase()) || null;
 
-// TokenBlox's payout wallet of a coin (public address, from the environment), or '' when unset or invalid.
+// TokenBlox's payout wallets (public addresses, from the environment; never a private key). Each
+// coin reads the first of its variables that is set:
+//   BTC        NOWPAYMENTS_BTC_ADDRESS
+//   USDT       NOWPAYMENTS_USDT_ADDRESS (USDT on Ethereum, ERC-20)
+//   SOL        NOWPAYMENTS_SOL_ADDRESS, else NOWPAYMENTS_SOLANA_ADDRESS
+//   USDC_SOL   NOWPAYMENTS_USDC_SOL_ADDRESS, else NOWPAYMENTS_SOLANA_ADDRESS
+//   USDT_SOL   NOWPAYMENTS_USDT_SOL_ADDRESS, else NOWPAYMENTS_SOLANA_ADDRESS
+// One Solana wallet holds SOL and its tokens, so the three Solana coins normally use the same
+// address (set the three per-coin variables to it, or only NOWPAYMENTS_SOLANA_ADDRESS). Each must
+// be the address entered for that coin in NOWPayments → Payment settings → Payout wallets.
+const WALLET_VARS = {
+  BTC: ['NOWPAYMENTS_BTC_ADDRESS'],
+  USDT: ['NOWPAYMENTS_USDT_ADDRESS'],
+  SOL: ['NOWPAYMENTS_SOL_ADDRESS', 'NOWPAYMENTS_SOLANA_ADDRESS'],
+  USDC_SOL: ['NOWPAYMENTS_USDC_SOL_ADDRESS', 'NOWPAYMENTS_SOLANA_ADDRESS'],
+  USDT_SOL: ['NOWPAYMENTS_USDT_SOL_ADDRESS', 'NOWPAYMENTS_SOLANA_ADDRESS']
+};
+const CHAIN_NAME = { btc: 'Bitcoin mainnet', eth: 'Ethereum', sol: 'Solana wallet' };
+// Which variable a coin reads, and its raw value ('' / null when none is set).
+function walletSource(id) {
+  const k = coin(id);
+  for (const name of (k && WALLET_VARS[k.id]) || []) { const v = String(process.env[name] || '').trim(); if (v) return { name, value: v }; }
+  return null;
+}
+function chainProblem(chain, a) {
+  if (chain === 'btc') return require('./btc').addressProblem(a);
+  if (chain === 'eth') return require('./eth').addressProblem(a);
+  if (chain === 'sol') return require('./sol').addressProblem(a);
+  return 'unknown network';
+}
+// The payout wallet of a coin, or '' when unset or invalid.
 function walletAddress(id) {
-  if (id === 'BTC') { const a = String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim(); return a && !require('./btc').addressProblem(a) ? require('./btc').normalize(a) : ''; }
-  if (id === 'USDT') { const a = String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim(); return a && !require('./eth').addressProblem(a) ? a.toLowerCase() : ''; }
-  return '';
+  const k = coin(id), src = walletSource(id);
+  if (!k || !src || chainProblem(k.chain, src.value)) return '';
+  if (k.chain === 'btc') return require('./btc').normalize(src.value);
+  if (k.chain === 'eth') return src.value.toLowerCase();
+  return src.value;
+}
+// The coins that can be offered now (their payout wallet is set and valid).
+function availableCoins() { return COINS.filter((k) => walletAddress(k.id)); }
+// Per coin, for Admin → Finance: the variable read, the address, and what is wrong.
+function walletReport() {
+  return COINS.map((k) => {
+    const src = walletSource(k.id);
+    const problem = !src ? 'not set (' + WALLET_VARS[k.id].join(' or ') + ')' : chainProblem(k.chain, src.value) ? src.name + ' is not a valid ' + CHAIN_NAME[k.chain] + ' address (' + chainProblem(k.chain, src.value) + ')' : '';
+    return { id: k.id, label: k.label, network: k.network, variable: src?.name || null, address: problem ? '' : walletAddress(k.id), problem };
+  });
 }
 function walletProblem() {
-  const out = [];
-  if (String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim() && !walletAddress('BTC')) out.push('NOWPAYMENTS_BTC_ADDRESS is not a valid Bitcoin mainnet address.');
-  if (String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim() && !walletAddress('USDT')) out.push('NOWPAYMENTS_USDT_ADDRESS is not a valid Ethereum address.');
-  if (!String(process.env.NOWPAYMENTS_BTC_ADDRESS || '').trim()) out.push('NOWPAYMENTS_BTC_ADDRESS is not set.');
-  if (!String(process.env.NOWPAYMENTS_USDT_ADDRESS || '').trim()) out.push('NOWPAYMENTS_USDT_ADDRESS is not set.');
+  const report = walletReport(), out = report.filter((r) => r.variable && r.problem).map((r) => r.problem + '.');
+  const sol = [...new Set(report.filter((r) => coin(r.id).chain === 'sol' && r.address).map((r) => r.address))];
+  if (sol.length > 1) out.push('The Solana coins use different payout addresses; that works, but check each matches its coin in NOWPayments.');
+  if (!out.length && !availableCoins().length) out.push('No payout wallet is set (' + [...new Set(Object.values(WALLET_VARS).flat())].join(', ') + ').');
   return out.join(' ');
 }
+const sameHash = (k, a, b) => (k.chain === 'sol' ? String(a || '') === String(b || '') : String(a || '').toLowerCase() === String(b || '').toLowerCase());
+// A transaction id in the coin's chain format: Bitcoin 64 hex, Ethereum 0x + 64 hex, Solana a
+// base58 signature.
+function txidOk(k, tx) { return k?.chain === 'btc' ? /^[0-9a-fA-F]{64}$/.test(tx) : k?.chain === 'eth' ? /^0x[0-9a-fA-F]{64}$/.test(tx) : k?.chain === 'sol' ? require('./sol').signatureOk(tx) : false; }
+const txidHelp = (k) => (k?.chain === 'btc' ? 'the Bitcoin transaction id (64 characters)' : k?.chain === 'sol' ? 'the Solana transaction signature' : 'the transaction hash (0x and 64 characters)');
+const txidKeep = (k, tx) => (k?.chain === 'sol' ? tx : tx.toLowerCase());
 
 // ---------------- amounts (exact, no floating point) ----------------
 const usdText = (cents) => (Number(cents) / 100).toFixed(2);
@@ -202,6 +265,8 @@ async function createInvoice(order, user, opts = {}) {
   if (!enabled()) return { error: 'NOWPayments is not switched on.' };
   const k = coin(order.cryptoCoin);
   if (!k) return { error: 'The order has no coin.' };
+  // Without TokenBlox's payout wallet for this coin NOWPayments would convert the payment and send it elsewhere.
+  if (!walletAddress(k.id)) return { error: k.label + ' is not available right now.' };
   let r;
   try { r = await call('POST', '/invoice', { body: invoiceParams(order), ...opts }); } catch (e) { return { error: 'NOWPayments did not answer (' + (e.name === 'AbortError' ? 'timeout' : String(e.message || e).slice(0, 80)) + ').' }; }
   const d = r.json || {};
@@ -258,7 +323,7 @@ async function refreshMinimum(id, opts = {}) {
 function knownMinimum(id, nowMs = Date.now()) { const m = minCache.get(String(id || '').toUpperCase()); return m && nowMs - m.at < MIN_TTL_MS ? m.cents : null; }
 function setMinimumForTests(id, cents, at = Date.now()) { if (process.env.NODE_ENV === 'production') return; if (cents === null) minCache.delete(id); else minCache.set(id, { cents, at }); }
 function belowMinimum(order, cents) { return cents !== null && Number(order.totalCents || order.priceCents) < cents; }
-const minimumText = (k, cents) => 'NOWPayments does not accept ' + k.label + ' payments below about $' + usdText(cents) + ' (its minimum, mostly network fees). Choose ' + (k.id === 'USDT' ? 'Bitcoin' : 'Tether (USDT)') + ' or a bigger package. Nothing was charged.';
+const minimumText = (k, cents) => 'NOWPayments does not accept ' + k.label + ' payments below about $' + usdText(cents) + ' (its minimum, mostly network fees). Choose another coin or a bigger package. Nothing was charged.';
 
 // ---------------- the notification (a verified hint; see the top of this file) ----------------
 // NOWPayments signs JSON.stringify of the body with its keys sorted at every level (HMAC-SHA512,
@@ -397,9 +462,11 @@ function feeOf(order, api) {
 // ---------------- settlement proof (the payout transaction on the blockchain) ----------------
 const TOLERANCE_MS = 2 * 3600000;
 function proofReady(id) {
-  if (!walletAddress(id)) return false;
-  if (id === 'USDT') return require('./usdtCheck').configured();
-  if (id === 'BTC') return require('./btcCheck').apisReady();
+  const k = coin(id);
+  if (!k || !walletAddress(id)) return false;
+  if (k.chain === 'eth') return require('./usdtCheck').configured();
+  if (k.chain === 'btc') return require('./btcCheck').apisReady();
+  if (k.chain === 'sol') return require('./solCheck').configured();
   return false;
 }
 // What the payout transaction pays TokenBlox's wallet, read from every configured source, which
@@ -454,13 +521,15 @@ async function prove(order, opts = {}) {
   if (!hash) return { state: 'pending', reason: 'NOWPayments has not reported the payout transaction yet.' };
   const address = walletAddress(k.id);
   const notBeforeMs = Date.parse(order.createdAt);
-  try { return k.id === 'USDT' ? await proveUsdt(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }) : await proveBtc(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }); } catch (e) { return { state: 'error', reason: String(e?.message || e).replace(/https?:\/\/\S+/g, '[url]').slice(0, 160) }; }
+  // Each chain has its own check: Ethereum (USDT ERC-20), Bitcoin, Solana (SOL and the two token mints).
+  try { return k.chain === 'eth' ? await proveUsdt(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }) : k.chain === 'btc' ? await proveBtc(hash, { address, notBeforeMs, fetchImpl: opts.fetchImpl }) : await require('./solCheck').prove(hash, { address, mint: k.mint, decimals: k.decimals, unit: k.unit, notBeforeMs, fetchImpl: opts.fetchImpl }); } catch (e) { return { state: 'error', reason: String(e?.message || e).replace(/https?:\/\/\S+/g, '[url]').slice(0, 160) }; }
 }
 // A payout transaction may carry several payments: it must pay the wallet at least what
 // NOWPayments reported forwarding for every order that names it.
+// Solana signatures are case-sensitive; hex hashes are compared without case.
 function claimsOn(db, order) {
-  const hash = String(order.nowpayments.payoutHash || '').toLowerCase();
-  return pOrders(db).filter((o) => o.cryptoCoin === order.cryptoCoin && String(o.nowpayments.payoutHash || '').toLowerCase() === hash && o.nowpayments.forwarded && !['refunded', 'charged_back'].includes(o.status)).reduce((s, o) => s + (units(o.nowpayments.forwarded) ?? 0n), 0n);
+  const k = coin(order.cryptoCoin), hash = String(order.nowpayments.payoutHash || '');
+  return pOrders(db).filter((o) => o.cryptoCoin === order.cryptoCoin && sameHash(k, o.nowpayments.payoutHash, hash) && o.nowpayments.forwarded && !['refunded', 'charged_back'].includes(o.status)).reduce((s, o) => s + (units(o.nowpayments.forwarded) ?? 0n), 0n);
 }
 
 // ---------------- the background job (payout tick) ----------------
@@ -527,7 +596,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
   }
   const settled = await settleWaiting(loadDb, saveDb, opts);
   // Keep NOWPayments' minimums fresh for the checkout (a failure only leaves them unknown).
-  for (const k of COINS) if (knownMinimum(k.id, nowMs) === null) { try { await refreshMinimum(k.id, opts); } catch {} }
+  for (const k of availableCoins()) if (knownMinimum(k.id, nowMs) === null) { try { await refreshMinimum(k.id, opts); } catch {} }
   return { checked: answers.length, applied, settled };
 }
 function applyAnswer(db, payments, a, nowMs) {
@@ -706,14 +775,14 @@ function confirmReceived(db, actor, orderId, txid, reason, nowMs = Date.now()) {
   const o = npOrder(db, orderId);
   if (!o || o.status !== 'captured' || o.settledAt || !o.nowpayments.creditedPaymentId) return { error: 'That payment is not waiting to settle.' };
   if (o.nowpayments.receivedConfirmed) return { error: 'Already confirmed.' };
-  const tx = String(txid || '').trim();
-  if (!(o.cryptoCoin === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : /^0x[0-9a-fA-F]{64}$/.test(tx))) return { error: o.cryptoCoin === 'BTC' ? 'Enter the Bitcoin transaction id that paid the wallet (64 characters).' : 'Enter the transaction hash that paid the wallet (0x and 64 characters).' };
+  const tx = String(txid || '').trim(), k = coin(o.cryptoCoin);
+  if (!txidOk(k, tx)) return { error: 'Enter ' + txidHelp(k) + ' that paid the wallet.' };
   const why = cleanReason(reason);
   if (why.length < 10) return { error: 'Write what you checked in the wallet (at least 10 characters).' };
   const before = { settleBlocked: o.nowpayments.settleBlocked || null, payoutHash: o.nowpayments.payoutHash || null };
-  o.nowpayments.receivedConfirmed = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: tx.toLowerCase(), reason: why.slice(0, 300) };
+  o.nowpayments.receivedConfirmed = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: txidKeep(k, tx), reason: why.slice(0, 300) };
   if (o.nowpayments.settleBlocked) { delete o.nowpayments.settleBlocked; o.nowpayments.settleAttempt = Number(o.nowpayments.settleAttempt || 0) + 1; }
-  ownerAudit(db, actor, 'received_confirmed', o, why, before, { txid: tx.toLowerCase() });
+  ownerAudit(db, actor, 'received_confirmed', o, why, before, { txid: txidKeep(k, tx) });
   return { ok: true, order: o };
 }
 function allowAgain(db, actor, orderId, reason) {
@@ -736,13 +805,14 @@ function recordOwedReturned(db, actor, orderId, owedId, txid, reason, nowMs = Da
   const o = npOrder(db, orderId), x = o ? owedOf(o).find((y) => y.id === owedId) : null;
   if (!x) return { error: 'That amount owed back was not found.' };
   if (x.status !== 'open') return { error: 'This amount is already ' + x.status + '.' };
-  const tx = String(txid || '').trim();
-  if (!(x.coin === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : /^0x[0-9a-fA-F]{64}$/.test(tx))) return { error: x.coin === 'BTC' ? 'Enter the Bitcoin transaction id of the return (64 characters).' : 'Enter the transaction hash of the return (0x and 64 characters).' };
+  const tx = String(txid || '').trim(), k = coin(x.coin);
+  // A coin TokenBlox does not offer (a wrong-asset deposit): any plausible transaction id.
+  if (k ? !txidOk(k, tx) : !/^[0-9A-Za-z]{32,128}$/.test(tx)) return { error: 'Enter ' + (k ? txidHelp(k) : 'the transaction id') + ' of the return.' };
   const why = cleanReason(reason);
   if (why.length < 10) return { error: 'Write what you returned and to which address (at least 10 characters).' };
   const before = { owedId: x.id, status: x.status };
   x.status = 'returned';
-  x.returned = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: tx.toLowerCase(), reason: why.slice(0, 300) };
+  x.returned = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: k ? txidKeep(k, tx) : tx, reason: why.slice(0, 300) };
   ownerAudit(db, actor, 'owed_returned', o, why, before, { owedId: x.id, status: x.status, coin: x.coin, amount: x.amount, txid: x.returned.txid });
   return { ok: true, order: o, owed: x };
 }
@@ -792,4 +862,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, walletAddress, walletProblem, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId };
+module.exports = { COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId };

@@ -12,11 +12,30 @@ const sigOf = (body, secret) => crypto.createHmac('sha512', secret).update(JSON.
 const notification = (rec, secret) => { const raw = JSON.stringify(rec); return { raw, headers: { 'x-nowpayments-sig': sigOf(JSON.parse(raw), secret), 'content-type': 'application/json' } }; };
 // Stand-in for api.nowpayments.io (fetchImpl in memory; `answer` can back a local HTTP server).
 // It behaves like "fee paid by user" at a fixed rate: the buyer is asked for the price in the coin
-// plus NOWPayments' service fee (1.5%) plus a network fee (BTC 500 sats, USDT ERC-20 1 USDT), and
+// plus NOWPayments' service fee (1.5%) plus a network fee (BTC 500 sats, USDT ERC-20 1 USDT, SOL
+// 5000 lamports, USDC / USDT on Solana 0.01), and
 // the price itself is forwarded to TokenBlox's wallet (less `shortfall`, to test a payment that
-// arrives short). Rates: 1 USDT = $1, 1 BTC = $62,500 (0.000016 BTC per dollar). Amounts are
-// worked out in whole coin units (satoshis, USDT millionths), so nothing is rounded twice.
-const COIN = { btc: { places: 8, perCent: 16n, network: 500n }, usdterc20: { places: 6, perCent: 10000n, network: 1000000n } };
+// arrives short). Rates: 1 USDT = 1 USDC = $1, 1 BTC = $62,500 (0.000016 BTC per dollar), 1 SOL =
+// $125 (0.008 SOL per dollar). Amounts are worked out in whole coin units (satoshis, lamports,
+// token millionths), so nothing is rounded twice.
+const COIN = {
+  btc: { places: 8, perCent: 16n, network: 500n },
+  usdterc20: { places: 6, perCent: 10000n, network: 1000000n },
+  sol: { places: 9, perCent: 80000n, network: 5000n },
+  usdcsol: { places: 6, perCent: 10000n, network: 10000n },
+  usdtsol: { places: 6, perCent: 10000n, network: 10000n }
+};
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function base58(bytes) {
+  let n = BigInt('0x' + (Buffer.from(bytes).toString('hex') || '0')), out = '';
+  while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of bytes) { if (b) break; out = '1' + out; }
+  return out;
+}
+// A random Solana transaction signature (base58 of 64 bytes).
+const solSignature = () => { let s; do { s = base58(crypto.randomBytes(64)); } while (s.length < 64); return s; };
+const SOL_CODES = ['sol', 'usdcsol', 'usdtsol'];
+const payoutHashFor = (code) => (code === 'btc' ? crypto.randomBytes(32).toString('hex') : SOL_CODES.includes(code) ? solSignature() : '0x' + crypto.randomBytes(32).toString('hex'));
 const text = (u, places) => { const s = u.toString().padStart(places + 1, '0'); return s.slice(0, -places) + '.' + s.slice(-places); };
 const toUnits = (v, places) => { const [i, f = ''] = String(v).split('.'); return BigInt(i + (f + '0'.repeat(places)).slice(0, places)); };
 // What NOWPayments asks for a USD amount in a coin: { base (the price), service, network, due }.
@@ -25,7 +44,7 @@ function quote(cents, code) {
   return { base, service, network: c.network, due: base + service + c.network, places: c.places };
 }
 function npApi({ apiKey }) {
-  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1 };
+  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 };
   let n = 0, m = 0;
   const answer = (method, u, body, headers) => {
     if (headers['x-api-key'] !== apiKey) return [403, { statusCode: 403, code: 'INVALID_API_KEY', message: 'Invalid api key' }];
@@ -56,7 +75,7 @@ function npApi({ apiKey }) {
     out -= toUnits(shortfall, q.places);
     if (out < 0n) out = 0n;
     const id = String(6000000000 + ++m), at = new Date().toISOString();
-    const rec = { payment_id: Number(id), invoice_id: Number(invoiceId || order.nowpayments.invoiceId), parent_payment_id: parent ? Number(parent) : null, payment_status: status, pay_address: code === 'btc' ? 'bc1qpayinaddress' : '0x' + '33'.repeat(20), payin_extra_id: null, price_amount: Number(price || (order.totalCents / 100).toFixed(2)), price_currency: 'usd', pay_amount: Number(text(q.due, q.places)), actually_paid: Number(text(got, q.places)), actually_paid_at_fiat: 0, pay_currency: code, order_id: order.id, order_description: 'TokenBlox order', purchase_id: String(7000000000 + m), outcome_amount: Number(text(out, q.places)), outcome_currency: code, payout_hash: status === 'finished' ? (code === 'btc' ? crypto.randomBytes(32).toString('hex') : '0x' + crypto.randomBytes(32).toString('hex')) : null, payin_hash: crypto.randomBytes(32).toString('hex'), created_at: at, updated_at: at, type: 'crypto2crypto' };
+    const rec = { payment_id: Number(id), invoice_id: Number(invoiceId || order.nowpayments.invoiceId), parent_payment_id: parent ? Number(parent) : null, payment_status: status, pay_address: code === 'btc' ? 'bc1qpayinaddress' : SOL_CODES.includes(code) ? base58(crypto.randomBytes(32)) : '0x' + '33'.repeat(20), payin_extra_id: null, price_amount: Number(price || (order.totalCents / 100).toFixed(2)), price_currency: 'usd', pay_amount: Number(text(q.due, q.places)), actually_paid: Number(text(got, q.places)), actually_paid_at_fiat: 0, pay_currency: code, order_id: order.id, order_description: 'TokenBlox order', purchase_id: String(7000000000 + m), outcome_amount: Number(text(out, q.places)), outcome_currency: code, payout_hash: status === 'finished' ? payoutHashFor(code) : null, payin_hash: crypto.randomBytes(32).toString('hex'), created_at: at, updated_at: at, type: 'crypto2crypto' };
     pays.set(id, rec);
     return rec;
   };
@@ -66,4 +85,4 @@ function npApi({ apiKey }) {
 // The amounts of quote() as decimal text, for tests: { price, service, network, total }.
 function quoteText(cents, code) { const q = quote(cents, code); return { price: text(q.base, q.places), service: text(q.service, q.places), network: text(q.network, q.places), total: text(q.due, q.places) }; }
 
-module.exports = { sortObject, sigOf, notification, npApi, quoteText };
+module.exports = { sortObject, sigOf, notification, npApi, quoteText, quote, base58, solSignature };

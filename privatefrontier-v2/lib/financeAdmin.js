@@ -137,7 +137,7 @@ function tokenSalesChecklist(db) {
     ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
     // A NOWPayments payment settles once its payout to TokenBlox's wallet is checked on the
     // blockchain (lib/nowpayments.js): the wallets it pays must be known.
-    ['nowpayments_wallets', 'NOWPayments payout wallets are set (NOWPAYMENTS_BTC_ADDRESS and NOWPAYMENTS_USDT_ADDRESS)', !require('./nowpayments').live() || !require('./nowpayments').walletProblem()],
+    ['nowpayments_wallets', 'NOWPayments payout wallets are set and valid for every coin offered (BTC, USDT ERC-20, Solana)', !require('./nowpayments').live() || !require('./nowpayments').walletProblem()],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
   ].map(([key, label, ok]) => ({ key, label, ok }));

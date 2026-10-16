@@ -198,13 +198,13 @@ function historyPanel(db) {
   return `<details class="panel" id="history"><summary class="panel-body"><b>Change history</b> (${ev.length})</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>What changed</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
-// The owner pays business money in through a verified provider: NOWPayments (BTC or USDT ERC-20)
+// The owner pays business money in through a verified provider: NOWPayments (a coin with a payout wallet)
 // when it is switched on, else the first other connected provider that takes any amount.
 function capitalForm(db, lock) {
   const payments = require('./payments'), np = require('./nowpayments');
-  const crypto = np.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital');
+  const crypto = np.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital') && np.availableCoins().length > 0;
   const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'nowpayments' && payments.provider(k));
-  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${np.COINS.map((c) => `<option value="nowpayments:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
+  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${np.availableCoins().map((c) => `<option value="nowpayments:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
   const none = !crypto && !other;
   return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a NOWPayments deposit only once it settles (NOWPayments below)' : ''}.</small></form>`;
 }
@@ -335,7 +335,10 @@ function btcPayoutsPanel(db, owner, off) {
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : '(0x)?[0-9a-fA-F]{64}';
+// A transaction id in the coin's own format: Bitcoin 64 hex, Ethereum 0x + 64 hex, Solana a base58
+// signature (the server checks it exactly); any other coin (a wrong-asset deposit) letters and digits.
+const SOLANA_COINS = ['SOL', 'USDC_SOL', 'USDT_SOL'];
+const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : SOLANA_COINS.includes(c) ? '[1-9A-HJ-NP-Za-km-z]{64,90}' : '[0-9A-Za-z]{32,128}';
 // NOWPayments: payments waiting to settle (proof of the payout to TokenBlox's wallet), refunds the
 // owner made by hand, money owed back to payers, and lost notifications. Shown once NOWPayments is
 // set up or has orders. Every action is the owner's, with a fresh two-step code (the routes).
@@ -344,9 +347,12 @@ function nowpaymentsPanel(db, owner, off) {
   if (!np.configured() && !(db.finance?.orders || []).some((o) => o.provider === 'nowpayments')) return '';
   const v = np.view(db);
   const proof = (id) => v.proofReady[id] ? 'checked on the blockchain' : 'not set up: you confirm by hand';
+  // Per coin: the server variable it reads and the public address (never a key). A coin without a
+  // valid wallet is not offered to buyers.
+  const wallet = (r) => `<b>${esc(r.label)}</b> · ${esc(r.network)}: ${r.address ? `<code>${esc(r.address)}</code> <small class="muted">(${esc(r.variable)})</small>` : `<span class="muted">${esc(r.problem)}, not offered</span>`}`;
   const rows = [
-    ['Payout wallets', esc((np.walletAddress('BTC') ? 'BTC ' + np.walletAddress('BTC') : 'BTC not set') + ' · ' + (np.walletAddress('USDT') ? 'USDT ' + np.walletAddress('USDT') : 'USDT not set'))],
-    ['Settlement proof', esc('Bitcoin: ' + proof('BTC') + ' · USDT: ' + proof('USDT'))],
+    ['Payout wallets', np.walletReport().map(wallet).join('<br>')],
+    ['Settlement proof', esc(np.COINS.map((k) => k.label + ': ' + proof(k.id)).join(' · '))],
     ['Credited, waiting to settle', esc(v.waiting.length ? v.waiting.length + ' (' + usd(v.waiting.reduce((s2, r) => s2 + Number(r.order.totalCents || r.order.priceCents), 0)) + ')' : 'None')],
     ['Owed back to payers (open)', esc(v.owedTotals.length ? v.owedTotals.join(' · ') : 'None')],
     ['In the books', esc('settled ' + usd(v.settledBookedCents) + ' · clearing ' + usd(v.clearingBookedCents))]
@@ -493,7 +499,7 @@ function providersPanel(db, owner, lock) {
   const wallets = np.walletProblem();
   return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Provider</th><th>Status</th></tr></thead><tbody>
-      <tr><td>NOWPayments (crypto: BTC, USDT ERC-20)</td><td>${np.live() ? 'live for players' : np.enabled() ? 'owner live test only' : np.configured() ? 'configured, not switched on (NOWPAYMENTS_PUBLIC)' : 'not configured (NOWPAYMENTS_API_KEY, NOWPAYMENTS_IPN_SECRET, PUBLIC_URL)'} · notifications (IPN callback URL) <code>${esc(site)}/api/payments/webhook/nowpayments</code>${wallets ? ' · ' + esc(wallets) : ''}</td></tr>
+      <tr><td>NOWPayments (crypto: ${esc(np.availableCoins().map((k) => k.label).join(', ') || 'no coin has a payout wallet')})</td><td>${np.live() ? 'live for players' : np.enabled() ? 'owner live test only' : np.configured() ? 'configured, not switched on (NOWPAYMENTS_PUBLIC)' : 'not configured (NOWPAYMENTS_API_KEY, NOWPAYMENTS_IPN_SECRET, PUBLIC_URL)'} · notifications (IPN callback URL) <code>${esc(site)}/api/payments/webhook/nowpayments</code>${wallets ? ' · ' + esc(wallets) : ''}</td></tr>
       <tr><td>Card and other methods</td><td>Soon (no card provider is connected)</td></tr>
     </tbody></table></div>
     ${retired}

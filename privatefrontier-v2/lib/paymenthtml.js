@@ -38,12 +38,12 @@ function cryptoPanel(order) {
   const rows = [
     ['You get', what],
     ['Price', usd(total)],
-    ['Price in ' + (k.id || 'crypto'), price !== null ? np.unitsText(price) + ' ' + (k.id || '') + ' (NOWPayments\' estimate, before fees)' : 'Shown on NOWPayments\' page'],
-    ['Fees (paid by you)', fee !== null ? np.unitsText(fee) + ' ' + (k.id || '') + approx(fee) + ': NOWPayments\' service fee and the network fees' : 'Added on top of the price: NOWPayments\' service fee (1.5% for these payments) and the network fees. NOWPayments shows the exact amount before you send.'],
-    ['Total to send', asked !== null ? p.payAmount + ' ' + (k.id || '') + ' (price plus fees)' : 'Shown on NOWPayments\' page before you pay, locked for 10 minutes'],
+    ['Price in ' + (k.unit || 'crypto'), price !== null ? np.unitsText(price) + ' ' + (k.unit || '') + ' (NOWPayments\' estimate, before fees)' : 'Shown on NOWPayments\' page'],
+    ['Fees (paid by you)', fee !== null ? np.unitsText(fee) + ' ' + (k.unit || '') + approx(fee) + ': NOWPayments\' service fee and the network fees' : 'Added on top of the price: NOWPayments\' service fee (1.5% for these payments) and the network fees. NOWPayments shows the exact amount before you send.'],
+    ['Total to send', asked !== null ? p.payAmount + ' ' + (k.unit || '') + ' (price plus fees)' : 'Shown on NOWPayments\' page before you pay, locked for 10 minutes'],
     ['Network', k.network || ''],
     ['Status', n.invoiceId ? (p.status ? CRYPTO_STATUS[p.status] || p.status : 'Waiting for your payment') : 'Payment page not created yet'],
-    ['Received', p.actuallyPaid ? p.actuallyPaid + ' ' + (k.id || '') : '—']
+    ['Received', p.actuallyPaid ? p.actuallyPaid + ' ' + (k.unit || '') : '—']
   ];
   return `<dl class="crypto-invoice">${rows.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(String(d))}</dd></div>`).join('')}</dl>
       ${order.status === 'created' && !order.abandonedAt && !n.invoiceId ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to NOWPayments to pay in ${esc(k.label || 'crypto')}</a></p>` : ''}
@@ -63,7 +63,8 @@ function plisioPanel(order) {
 // is returned by hand, never automatically.
 function owedText(order, k, list, kinds, verb) {
   return list.filter((x) => x.status !== 'applied').map((x) => {
-    const what = x.amount + ' ' + x.coin;
+    const sk = require('./nowpayments').coin(x.coin);
+    const what = x.amount + ' ' + (sk && sk.chain === 'sol' ? sk.unit + ' (Solana)' : x.coin);
     if (x.status === 'returned') return `<p>${esc(what + ' that was not used for this order was returned to you')} (${base.localTime(x.returned.at, 'datetime')}${esc(', transaction ' + x.returned.txid)}).</p>`;
     return `<p class="error">${esc(what + ' ' + verb + ' for this order was not added as Tokens (' + (kinds[x.kind] || 'not used for the order') + '). It is recorded as owed back to you and is returned by hand, not automatically: contact Support with order ' + order.id + ' and an address of your own on the ' + (x.coin === (k.id || k.psys) ? k.network : 'network you paid on') + ' to receive it.')}</p>`;
   }).join('');

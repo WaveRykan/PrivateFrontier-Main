@@ -51,7 +51,8 @@ const PROVIDERS = {
   // ("provider:plisio:…" accounts, order.provider 'xsolla' / 'paydo' / 'plisio'). An unpaid one
   // keeps its status: see RETIRED / discontinued. Plisio's open payments are settled, refunded
   // or returned by the owner in Admin → Finance → Plisio history (lib/plisioHistory.js).
-  // NOWPayments crypto invoices (lib/nowpayments.js): BTC and USDT ERC-20, the only crypto
+  // NOWPayments crypto invoices (lib/nowpayments.js): BTC, USDT ERC-20, and SOL, USDC and USDT on
+  // Solana (each only while its payout wallet is set), the only crypto
   // provider. A live provider for players only with NOWPAYMENTS_PUBLIC=1 (and then still only
   // while Token sales are on); with NOWPAYMENTS_OWNER_TEST=1 alone it is the owner's live test and
   // never counts as live. Business deposits (kind 'capital') are the owner's alone. Its signed
@@ -181,7 +182,9 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
     const np = require('./nowpayments');
     if (kind === 'tokens' && !require('./financeAdmin').tokenSalesActive(db) && !np.ownerBypass(db, user)) return { error: 'Buying Tokens is not available yet. Nothing was charged.' };
     cryptoCoin = np.coin(coin);
-    if (!cryptoCoin) return { error: 'Choose Bitcoin (BTC) or Tether (USDT, ERC-20).' };
+    if (!cryptoCoin) return { error: 'Choose one of the crypto options shown.' };
+    // Only a coin whose payout wallet is set (NOWPayments would otherwise convert it and send it elsewhere).
+    if (!np.walletAddress(cryptoCoin.id)) return { error: cryptoCoin.label + ' is not available right now. Choose another crypto option.' };
     // NOWPayments' minimum for the coin, when known (the payment page checks it again).
     const min = np.knownMinimum(cryptoCoin.id);
     if (np.belowMinimum({ totalCents: base }, min)) return { error: np.minimumText(cryptoCoin, min) };

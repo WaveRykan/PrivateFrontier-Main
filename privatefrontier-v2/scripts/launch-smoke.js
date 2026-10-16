@@ -49,7 +49,7 @@ process.env.NOWPAYMENTS_IPN_SECRET = IPN_SECRET;
 process.env.PUBLIC_URL = 'https://tokenblox.example';
 process.env.TRUST_PROXY = 'cloudflare';
 process.env.CF_EDGE_SECRET = EDGE;
-for (const k of ['NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'NOWPAYMENTS_IPN_IPS', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'ETH_MIN_CONFIRMATIONS', 'PAYOUT_FROM_ADDRESS', 'BTC_API_URL', 'BTC_API_URL_2']) delete process.env[k];
+for (const k of ['NOWPAYMENTS_OWNER_TEST', 'NOWPAYMENTS_PUBLIC', 'NOWPAYMENTS_BTC_ADDRESS', 'NOWPAYMENTS_USDT_ADDRESS', 'NOWPAYMENTS_SOL_ADDRESS', 'NOWPAYMENTS_USDC_SOL_ADDRESS', 'NOWPAYMENTS_USDT_SOL_ADDRESS', 'NOWPAYMENTS_SOLANA_ADDRESS', 'SOL_RPC_URL', 'NOWPAYMENTS_IPN_IPS', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'ETH_RPC_URL_2', 'ETH_MIN_CONFIRMATIONS', 'PAYOUT_FROM_ADDRESS', 'BTC_API_URL', 'BTC_API_URL_2']) delete process.env[k];
 
 const APP = path.join(__dirname, '..');
 const store = require('../lib/store');
@@ -229,7 +229,7 @@ function launchReady(db) {
     ok(Object.values(sales()).every(Boolean), 'every Token sales condition met');
     ok(!fa.saveSettings(db, U(db, OWNER), { tokenSalesEnabled: '1' }).error && fa.tokenSalesActive(db), 'the owner switches Token sales on');
     ok(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).order, 'now a player can order with NOWPayments');
-    ok(/Bitcoin|Tether/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT_TRX', termsVersion: 't' }).error || ''), 'only BTC and USDT on Ethereum');
+    ok(/crypto options shown/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT_TRX', termsVersion: 't' }).error || '') && /not available/.test(payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'SOL', termsVersion: 't' }).error || ''), 'an unknown coin (USDT on Tron) is refused, and a Solana coin without its payout wallet too');
     // NOWPayments' minimum for a coin, once known, refuses a package below it before any invoice.
     np.setMinimumForTests('USDT', 2000);
     ok(/minimum/.test(payments.createOrder(db, U(db, BRAVO), { packageId: 'pkg_10', providerName: 'nowpayments', coin: 'USDT', termsVersion: 't' }).error || ''), 'a $12.99 package is refused for USDT below a $20 minimum');

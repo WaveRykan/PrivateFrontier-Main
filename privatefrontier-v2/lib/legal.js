@@ -183,7 +183,7 @@ function privacyPage(user) {
         'Discord, to run sign-in, the Discord bot, ticket rooms and DMs;',
         'Bloxlink and Roblox when you link Roblox, and Twitch or X when you link those accounts;',
         'NOWPayments, the cryptocurrency payment provider for supported cryptocurrency purchases, which receives the order details needed to take your payment (what you give NOWPayments directly is covered by its own privacy policy); Plisio, which handled cryptocurrency purchases before October 2026, keeps the records of those payments;',
-        'blockchain services (Ethereum network providers and Bitcoin block explorers) that we ask about public transaction IDs and addresses to check payments and payouts;',
+        'blockchain services (Ethereum network providers, Bitcoin block explorers and Helius for the Solana network) that we ask about public transaction IDs and addresses to check payments and payouts;',
         'gift card suppliers such as Kinguin, which receive the order details needed to supply a card you buy;',
         'professional advisers such as lawyers and accountants;',
         'the police, regulators or courts when the law requires it, or to protect the rights, safety or property of TokenBlox, our players or others;',

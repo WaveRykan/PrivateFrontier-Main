@@ -1,4 +1,4 @@
-# NOWPayments: crypto payments (BTC and USDT ERC-20)
+# NOWPayments: crypto payments (BTC, USDT ERC-20, SOL, USDC and USDT on Solana)
 
 Owner decision, October 2026: NOWPayments replaced Plisio as TokenBlox's only cryptocurrency
 payment provider. Code: `lib/nowpayments.js` (provider), `lib/paymentRoutes.js` (checkout and the
@@ -7,20 +7,42 @@ NOWPayments). Built from NOWPayments' published API documentation (the "NOWPayme
 collection): Create invoice, Get payment status, Get the minimum payment amount, Instant Payment
 Notifications, and Repeated / Wrong-Asset Deposits.
 
+## 0. The five payment options
+
+Each option is one coin on one network. The buyer cannot switch coin or network on NOWPayments'
+page, and a payment in another coin or on another network is never credited.
+
+| Option (id) | NOWPayments code | Network | Payout wallet variable | Settlement check |
+|---|---|---|---|---|
+| Bitcoin (`BTC`) | `btc` | Bitcoin | `NOWPAYMENTS_BTC_ADDRESS` | `BTC_API_URL` + `BTC_API_URL_2`, 3+ confirmations |
+| Tether on Ethereum (`USDT`) | `usdterc20` | Ethereum (ERC-20) | `NOWPAYMENTS_USDT_ADDRESS` | `ETH_RPC_URL` (+ optional `ETH_RPC_URL_2`), 12+ confirmations |
+| Solana (`SOL`) | `sol` | Solana | `NOWPAYMENTS_SOL_ADDRESS` | `SOL_RPC_URL` (Helius), finalized |
+| USD Coin on Solana (`USDC_SOL`) | `usdcsol` | Solana (SPL token, mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) | `NOWPAYMENTS_USDC_SOL_ADDRESS` | `SOL_RPC_URL` (Helius), finalized, exact mint |
+| Tether on Solana (`USDT_SOL`) | `usdtsol` | Solana (SPL token, mint `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB`) | `NOWPAYMENTS_USDT_SOL_ADDRESS` | `SOL_RPC_URL` (Helius), finalized, exact mint |
+
+- The codes were checked against NOWPayments' public currency list (`GET /v1/currencies`), October 2026.
+- The two mints were checked on Solana mainnet: both are SPL Token program mints with 6 decimals. Look-alike "USDC" / "USDT" tokens exist on Solana; only these two mints count.
+- **A coin is offered only while its payout wallet variable holds a valid address** (`nowpayments.availableCoins`). Without one, NOWPayments would convert the payment and send it to another wallet, so TokenBlox hides the option and refuses orders for it.
+- One Solana wallet holds SOL and its tokens, so the three Solana variables normally hold the same address. Setting only `NOWPAYMENTS_SOLANA_ADDRESS` also works for all three; a per-coin variable wins over it.
+- A Solana payout address must be a wallet address (an ed25519 public key on the curve). A token account (associated token account or any other program-derived address), a token mint or a program is refused, because NOWPayments must send to the wallet and the token account is derived from it.
+
 ## 1. What the owner sets up
 
 ### In NOWPayments (already done unless noted)
 
 - API key; IPN secret key.
-- Payout wallets: a BTC wallet and a USDT ERC-20 wallet. **Custody off**, so each payment is
-  forwarded to the wallet of its coin.
+- Payout wallets (Payment settings → Payout wallets), one per coin: BTC, USDT ERC-20 (`usdterc20`),
+  SOL (`sol`), USDC Solana (`usdcsol`) and USDT Solana (`usdtsol`). The three Solana ones use the
+  same Solana wallet address. **Custody off**, so each payment is forwarded to the wallet of its coin.
+- **"Network fee optimisation" off** (it can route a payment to another wallet), and no automatic
+  conversion: each coin must arrive as itself in its own wallet.
 - Notification format: classic.
 - **Instant payment notifications → IPN callback URL:** `https://tokenblox.site/api/payments/webhook/nowpayments`.
   - Not set yet.
   - If `PUBLIC_URL` is another address, use `<PUBLIC_URL>/api/payments/webhook/nowpayments`.
   - Admin → Finance → Payment providers shows the exact address. Every invoice also sends it, so the dashboard value is a fallback.
 - Recommended: the underpayment tolerance ("partially paid" threshold) at 0, and wrong-asset auto-processing off. TokenBlox refuses an underpaid or wrong-coin payment anyway, but these settings keep NOWPayments' own status honest.
-- Coins: BTC and USDT (ERC-20) enabled for payments.
+- Coins: BTC, USDT (ERC-20), SOL, USDC (Solana) and USDT (Solana) enabled for payments (Coin settings).
 
 ### Railway variables (server environment; never in code or chat)
 
@@ -30,6 +52,11 @@ Notifications, and Repeated / Wrong-Asset Deposits.
 | `NOWPAYMENTS_IPN_SECRET` | IPN secret key | yes |
 | `NOWPAYMENTS_BTC_ADDRESS` | The BTC payout wallet set in NOWPayments (public address) | no |
 | `NOWPAYMENTS_USDT_ADDRESS` | The USDT ERC-20 payout wallet set in NOWPayments (public address) | no |
+| `NOWPAYMENTS_SOL_ADDRESS` | The SOL payout wallet set in NOWPayments (public Solana wallet address) | no |
+| `NOWPAYMENTS_USDC_SOL_ADDRESS` | The USDC (Solana) payout wallet set in NOWPayments (normally the same address) | no |
+| `NOWPAYMENTS_USDT_SOL_ADDRESS` | The USDT (Solana) payout wallet set in NOWPayments (normally the same address) | no |
+| `NOWPAYMENTS_SOLANA_ADDRESS` | Optional instead of the three above: one Solana address for all three Solana coins | no |
+| `SOL_RPC_URL` | The Helius Solana mainnet RPC endpoint (`https://mainnet.helius-rpc.com/?api-key=…`) | yes (holds the Helius API key) |
 | `NOWPAYMENTS_OWNER_TEST` | `1`: only the owner can buy (live test, works while Token sales are closed) | no |
 | `NOWPAYMENTS_PUBLIC` | `1`: every player can buy (still only while Token sales are on). **Only after NOWPayments has confirmed in writing that TokenBlox's business (paid skill-based competitions, tournaments and withdrawable winnings) is approved.** | no |
 | `NOWPAYMENTS_IPN_IPS` | Optional: comma-separated addresses NOWPayments sends notifications from (it gives the list on request). Others are refused. | no |
@@ -37,11 +64,12 @@ Notifications, and Repeated / Wrong-Asset Deposits.
 
 `NOWPAYMENTS_API_BASE` is for tests only and is ignored in production.
 
-For the settlement check (section 3), Ethereum and Bitcoin need to be readable. These are the same variables the manual payouts use:
-- `ETH_RPC_URL` (and optionally `ETH_RPC_URL_2`) for USDT;
-- `BTC_API_URL` and `BTC_API_URL_2` for Bitcoin.
+For the settlement check (section 3), each chain needs to be readable:
+- `ETH_RPC_URL` (and optionally `ETH_RPC_URL_2`) for USDT ERC-20 (the same variables the manual payouts use);
+- `BTC_API_URL` and `BTC_API_URL_2` for Bitcoin (the same as the manual payouts);
+- `SOL_RPC_URL` (Helius) for SOL, USDC and USDT on Solana. Owner decision, October 2026: **Helius only**. `SOL_RPC_URL_2` is not read (it can be deleted from Railway). Optional: `SOL_PRICE_SOURCES` (default `coinbase,kraken`) and `SOL_PRICE_MAX_SPREAD_PCT` (default 1) for the SOL price used by the reserve check.
 
-Without them, the owner confirms by hand that each payment reached the wallet.
+Without them, the owner confirms by hand that each payment reached the wallet. Admin → Finance → NOWPayments lists, per coin, the variable it read, the address, and whether its settlement check is set up.
 
 ### Cloudflare
 
@@ -49,12 +77,12 @@ NOWPayments' notification requests must not be challenged. Add a rule that skips
 
 ## 2. How a purchase works
 
-1. **The order.** The player picks a package and Bitcoin or Tether (USDT) in the Wallet pop-up, and `POST /wallet/buy` makes the order.
+1. **The order.** The player picks a package and one of the offered coins (each shown with its network) in the Wallet pop-up, and `POST /wallet/buy` makes the order.
    - Price, Tokens, fee and terms version are decided on the server.
    - Retrying the same purchase goes back to the same order while its invoice can be reused (one hour, and only while no payment for it is under way).
 2. **The invoice.** `GET /wallet/orders/:id/pay` creates the NOWPayments invoice (`POST /v1/invoice`) and sends the player to `https://nowpayments.io/payment/?iid=…`. The invoice is:
    - `price_amount`: the order's exact USD total, `price_currency usd`;
-   - `pay_currency btc` or `usdterc20` (the buyer cannot switch coin);
+   - `pay_currency` `btc`, `usdterc20`, `sol`, `usdcsol` or `usdtsol` (the buyer cannot switch coin or network);
    - `order_id`: the order id;
    - `is_fixed_rate: true`: the coin amount is locked for about 10 minutes, so a price move never makes the buyer underpay;
    - `is_fee_paid_by_user: true` (owner decision, October 2026: customers always pay every crypto payment fee): NOWPayments adds its service fee (1.5% for these payments) and the network fees to the amount the buyer sends, so the price itself is meant to reach TokenBlox. Fee paid by user always uses a fixed rate. TokenBlox refuses an invoice NOWPayments made without it.
@@ -89,7 +117,16 @@ NOWPayments' notification requests must not be challenged. Add a rule that skips
 With custody off, `finished` means NOWPayments forwarded the money to the payout wallet. A credited payment counts as settled business money (`provider:nowpayments:settled`) once its payout transaction (`payout_hash`) is checked on the blockchain. The checks:
 - the transaction pays TokenBlox's wallet of that coin at least what NOWPayments reported forwarding (`outcome_amount`), counting every order that names the same transaction;
 - it is not older than the order;
-- it has enough confirmations: USDT 12+ on every Ethereum node; Bitcoin 3+ on both APIs, in the same block.
+- it has enough confirmations: USDT 12+ on every Ethereum node; Bitcoin 3+ on both APIs, in the same block; Solana finalized.
+
+**Solana (`lib/solCheck.js`, its own code, nothing shared with the Ethereum or Bitcoin checks), on Helius alone.** A payout counts only when Helius reports:
+- that the endpoint is Solana mainnet (genesis hash; a devnet endpoint would show free test SOL);
+- the transaction at commitment `finalized` (`getTransaction`, `jsonParsed`) with no error, carrying the expected signature, and the same finality, slot and no error from `getSignatureStatuses`;
+- SOL: TokenBlox's wallet account's lamport balance went up; USDC / USDT: token balances owned by TokenBlox's wallet, of exactly that coin's mint, under the SPL Token program, went up (a look-alike token, another mint, Token-2022, another owner never count; USDT sent where USDC was ordered never counts);
+- the amount is at least what NOWPayments reported forwarding for every order that names the transaction;
+- the block time is not older than the order.
+
+Helius not answering, slow, answering an error, not on mainnet, or answers that disagree leave the payment unsettled and it is asked again on the next run; nothing is ever assumed. A transaction that fails these checks is set aside for the owner. Solana signatures are base58 and compared exactly (case matters). One provider means TokenBlox trusts Helius' answers; the owner can still compare a payout on a block explorer (Solscan) before confirming anything by hand.
 
 **Fees are the buyer's; TokenBlox checks every payment anyway.** NOWPayments does not promise in writing that the forwarded amount always equals the price (network fees are estimated when the payment is made). So each credited payment compares what NOWPayments forwarded (`outcome_amount`, then proven on the chain) with the price in the coin recorded with the invoice:
 - the full price or more arrived: TokenBlox's cost is $0, settled money is the full price, no fee line is booked;
@@ -100,7 +137,7 @@ The site's "Payment fee" setting (surcharge or absorb) never applies to NOWPayme
 
 When the checks are not set up, or a payout was set aside, the owner confirms in Admin → Finance → NOWPayments that the payment reached the wallet (with the transaction). Tokens then become usable after the clearing window (0 days by default).
 
-The payout wallets are also read by the reserve check (`lib/holdings.js`, with `PAYOUT_FROM_ADDRESS`, `PAYOUT_BTC_FROM_ADDRESSES` and `RESERVE_*`). Money credited but not settled yet, and money owed back to payers, is taken out of that reading.
+The payout wallets are also read by the reserve check (`lib/holdings.js`, with `PAYOUT_FROM_ADDRESS`, `PAYOUT_BTC_FROM_ADDRESSES` and `RESERVE_*`; the Solana wallet through Helius: finalized SOL at the lower of two SOL prices, plus USDC and USDT of their mints at $1). Money credited but not settled yet, and money owed back to payers, is taken out of that reading.
 
 ## 4. Owner tools (Admin → Finance → NOWPayments; owner + fresh two-step code, audited)
 
@@ -155,14 +192,14 @@ Settings that are no longer used stay in the data and do nothing:
 
 1. Set the Railway variables in section 1 with `NOWPAYMENTS_OWNER_TEST=1`, and the IPN callback URL in NOWPayments.
 2. Add the Cloudflare skip rule.
-3. Buy the smallest package once with Bitcoin and once with USDT. Check that each order is credited, and that it settles: Admin → Finance → NOWPayments shows "Settled", and the money is in the payout wallets.
+3. Check Admin → Finance → NOWPayments: every coin shows its address and variable, and a set-up settlement check. Then buy the smallest package once with each of the five options. Check that each order is credited, and that it settles: Admin → Finance → NOWPayments shows "Settled", and the money is in the payout wallets.
 4. Once NOWPayments has confirmed the merchant approval in writing, set `NOWPAYMENTS_PUBLIC=1` and switch Token sales on.
 
 ## 7. Tests
 
 | Command | What it covers |
 |---|---|
-| `npm run test:nowpayments` | Signatures, notifications, the invoice, the minimum, every status and mismatch, fees, Bitcoin settlement proof, the job, owner tools, reserve reading |
+| `npm run test:nowpayments` | Signatures, notifications, the invoice, the minimum, every status and mismatch, fees, the payout wallet variables, all five options end to end (credit once, settle once, fees, shortfalls), Bitcoin and Solana (Helius) settlement proof including every refusal, wrong-network payments, the job, owner tools, reserve reading |
 | `npm run test:launch` | In memory and on the real server: every payment outcome, settlement proven on a stand-in Ethereum, cash matches, manual payouts |
 | `npm run test:payment-retry` | Retries, cancel, pacing |
 | `npm run test:plisio-removal` | Plisio removed; history intact; Plisio history tools |

@@ -114,7 +114,7 @@ function withHistory(payments, journal, db) {
     let fin = String(require('../lib/financehtml').financePage(db, owner, { mfaAt: new Date().toISOString() }, ''));
     ok(/Plisio history/.test(fin) && /2 confirmed but not settled, 1 amount\(s\) owed back, 1 unpaid/.test(fin), 'Admin → Finance shows what is open from Plisio');
     ok(/earlier Plisio order/.test(fin) && !/webhook\/plisio|PLISIO_/.test(fin), 'Plisio is listed as removed; no Plisio setup or callback address');
-    ok(/NOWPayments \(crypto: BTC, USDT ERC-20\)/.test(fin), 'NOWPayments is the provider listed');
+    ok(/NOWPayments \(crypto: (no coin has a payout wallet|[A-Z][^)]*\))/.test(fin), 'NOWPayments is the provider listed');
     const pop = String(require('../lib/v9html').tokenPopup(db, alpha));
     ok(!/plisio/i.test(pop), 'the Buy pop-up has no Plisio option or wording');
     // The owner's Plisio history tools: owner only, once each, never calling Plisio.
