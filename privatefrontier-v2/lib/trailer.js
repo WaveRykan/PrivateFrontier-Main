@@ -60,34 +60,70 @@ function serveVideo(req, res) {
   stream.pipe(res);
 }
 
-// The page itself: fills the screen exactly (no scrolling), title on top, the video below it as
-// large as fits. Muted, because browsers only start a video by themselves when it is muted; it
-// loops, has no controls, and the script starts it again whenever the browser pauses it.
+// The page itself: fills the screen exactly (no scrolling). The TokenBlox logo top left,
+// "Coming soon...." on top, the video below it as large as fits, inside a spinning cyan-to-violet
+// light ring, over slowly drifting light. It loops, has no controls, and the script starts it
+// again whenever the browser pauses it.
+// Sound is on, at 40% volume (the trailer is mixed loud), and there is no way to turn it off.
+// Browsers only let a page start sound by itself for some visitors; for the rest the video starts
+// muted with a "Tap for sound" hint, and the first tap, click or key anywhere turns the sound on.
+// iPhones ignore the page's volume and use the phone's own volume.
+// The ring and the light only move with transforms, so phones animate them without repainting.
+const VOLUME = 0.4;
 function page() {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex"><meta name="theme-color" content="#000000">
+<meta name="robots" content="noindex"><meta name="theme-color" content="#04070f">
 <title>TokenBlox — Coming soon</title><link rel="icon" href="/favicon.ico">
 <style>
 @font-face{font-family:Rubik;font-weight:300 900;font-display:swap;src:url(/fonts/rubik-latin.woff2) format('woff2')}
-html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;overscroll-behavior:none}
-body{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
-h1{flex:none;margin:0;padding:max(16px,env(safe-area-inset-top)) 16px 12px;font:900 clamp(28px,5.2vw,64px)/1.1 Rubik,system-ui,sans-serif;letter-spacing:.04em;color:#fff;text-align:center;text-shadow:0 0 28px rgba(0,229,255,.45)}
-.stage{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;padding:0 max(0px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(0px,env(safe-area-inset-left));box-sizing:border-box}
-video{display:block;width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#04070f;overscroll-behavior:none}
+body{position:fixed;inset:0;display:flex;flex-direction:column;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;font-family:Rubik,system-ui,sans-serif;color:#fff}
+.light{position:absolute;inset:-25%;z-index:0;pointer-events:none;background:radial-gradient(38% 32% at 28% 34%,rgba(34,211,238,.20),transparent 70%),radial-gradient(34% 40% at 76% 66%,rgba(139,92,246,.20),transparent 70%),radial-gradient(50% 40% at 50% 96%,rgba(59,130,246,.24),transparent 70%);animation:drift 14s ease-in-out infinite alternate;will-change:transform}
+@keyframes drift{from{transform:translate3d(-6%,-4%,0)}to{transform:translate3d(6%,4%,0)}}
+header{position:relative;z-index:2;flex:none;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:max(14px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) 10px max(18px,env(safe-area-inset-left))}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand .tile{flex:none;width:40px;height:40px;border-radius:9px;background:#05070d;border:1px solid rgba(34,211,238,.35);display:grid;place-items:center;box-shadow:0 0 14px rgba(34,211,238,.25)}
+.brand .tile img{width:84%;height:84%;object-fit:contain;display:block}
+.brand .word{font-weight:900;font-size:17px;letter-spacing:.06em;white-space:nowrap}
+.brand .word b{color:#22d3ee;font-weight:900}
+h1{margin:0;font:900 clamp(26px,4.4vw,58px)/1.1 Rubik,system-ui,sans-serif;letter-spacing:.04em;text-align:center;white-space:nowrap;text-shadow:0 0 26px rgba(34,211,238,.5)}
+h1 i{font-style:normal;display:inline-block;animation:dot 1.6s infinite}
+h1 i:nth-child(2){animation-delay:.2s}h1 i:nth-child(3){animation-delay:.4s}h1 i:nth-child(4){animation-delay:.6s}
+@keyframes dot{0%,60%,100%{opacity:1;transform:none}30%{opacity:.25;transform:translateY(-12%)}}
+.stage{position:relative;z-index:1;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:14px max(22px,env(safe-area-inset-right)) max(22px,env(safe-area-inset-bottom)) max(22px,env(safe-area-inset-left));container-type:size}
+.frame{position:relative;aspect-ratio:16/9;width:min(100%,(100dvh - 140px) * 16 / 9);width:min(100cqw,100cqh * 16 / 9);border-radius:14px;isolation:isolate}
+.ring,.glow{position:absolute;border-radius:14px;overflow:hidden;pointer-events:none}
+.ring{inset:0;z-index:0}
+.glow{inset:-9px;border-radius:20px;z-index:-1;filter:blur(14px);opacity:.75}
+.ring::before,.glow::before{content:"";position:absolute;left:50%;top:50%;width:130%;aspect-ratio:1;background:conic-gradient(#22d3ee,#3b82f6,#8b5cf6,transparent 55%,#22d3ee);transform:translate(-50%,-50%) rotate(0);animation:spin 3s linear infinite;will-change:transform}
+@keyframes spin{to{transform:translate(-50%,-50%) rotate(360deg)}}
+video{position:absolute;inset:3px;z-index:1;width:calc(100% - 6px);height:calc(100% - 6px);object-fit:cover;border-radius:11px;background:#000;display:block;pointer-events:none}
 video::-webkit-media-controls,video::-webkit-media-controls-enclosure,video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
+.hint{position:absolute;z-index:3;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));display:flex;align-items:center;gap:8px;font:700 14px/1 Rubik,system-ui,sans-serif;color:#fff;background:rgba(7,11,20,.78);border:1px solid rgba(255,255,255,.2);padding:11px 15px;border-radius:999px;pointer-events:none}
+.hint svg{width:18px;height:18px}
+.hint[hidden]{display:none}
+@media (max-width:640px){header{grid-template-columns:1fr;justify-items:center;gap:10px}.brand{justify-self:start}.brand .tile{width:34px;height:34px}.brand .word{font-size:15px}.stage{padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}}
+@media (prefers-reduced-motion:reduce){.light,.ring::before,.glow::before,h1 i{animation:none}}
 </style></head>
-<body><h1>Coming soon....</h1>
-<div class="stage"><video id="trailer" src="${VIDEO_URL}" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback noplaybackrate" aria-label="TokenBlox trailer"></video></div>
+<body><div class="light" aria-hidden="true"></div>
+<header><div class="brand"><span class="tile"><img src="/brand/logo-144.webp" alt="" width="144" height="144"></span><span class="word">TOKEN<b>BLOX</b></span></div>
+<h1 aria-label="Coming soon....">Coming soon<span aria-hidden="true"><i>.</i><i>.</i><i>.</i><i>.</i></span></h1><div></div></header>
+<div class="stage"><div class="frame"><div class="glow" aria-hidden="true"></div><div class="ring" aria-hidden="true"></div><video id="trailer" src="${VIDEO_URL}" autoplay loop playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback noplaybackrate" aria-label="TokenBlox trailer"></video></div></div>
+<div class="hint" id="soundHint" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6m0-6 6 6"/></svg>Tap for sound</div>
 <script nonce="${CSP_MARK}" data-page>(function(){
-var v=document.getElementById('trailer');v.muted=true;v.defaultMuted=true;v.controls=false;
-function play(){if(v.paused||v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}}
+var v=document.getElementById('trailer'),hint=document.getElementById('soundHint');
+v.controls=false;v.volume=${VOLUME};
+function start(p){if(p&&p.catch)p.catch(function(){if(!v.muted){v.muted=true;hint.hidden=false;start(v.play());}});}
+function play(){if(v.paused||v.ended)start(v.play());}
+function sound(){if(!v.muted)return;v.muted=false;v.volume=${VOLUME};hint.hidden=true;var p=v.play();if(p&&p.catch)p.catch(function(){v.muted=true;hint.hidden=false;start(v.play());});}
+v.addEventListener('volumechange',function(){if(!hint.hidden)return;if(v.muted||v.volume!==${VOLUME}){v.muted=false;v.volume=${VOLUME};}});
 v.addEventListener('pause',function(){setTimeout(play,250);});
 v.addEventListener('ended',function(){v.currentTime=0;play();});
 v.addEventListener('canplay',play);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)play();});
 window.addEventListener('pageshow',play);window.addEventListener('focus',play);
-['pointerdown','touchstart','keydown'].forEach(function(e){window.addEventListener(e,play,{passive:true});});
+['pointerup','touchend','click','keydown'].forEach(function(e){window.addEventListener(e,function(){sound();play();},{passive:true});});
 document.addEventListener('touchmove',function(e){e.preventDefault();},{passive:false});
 document.addEventListener('contextmenu',function(e){e.preventDefault();});
 setInterval(play,1500);play();

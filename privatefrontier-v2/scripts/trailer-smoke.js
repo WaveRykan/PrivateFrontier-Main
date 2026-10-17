@@ -3,8 +3,8 @@
 //   - OFF (the default): guests, players, staff and the owner get the normal website.
 //   - Only the owner sees the switch (Admin → Platform and the Owner window) and can flip it;
 //     staff and players are refused.
-//   - ON: guests, players and staff get only the trailer page on every page ("Coming soon....",
-//     the video autoplaying, muted, looping, no controls); JSON answers say coming soon; forms go
+//   - ON: guests, players and staff get only the trailer page on every page (the logo, "Coming
+//     soon....", the video autoplaying with sound at 40%, looping, no controls, no way to mute); JSON answers say coming soon; forms go
 //     back to the trailer. Sign-in, TokenBlox Bot and the payment callbacks still answer as before.
 //     The owner keeps the normal website and can preview the trailer page.
 //   - The video is served with byte ranges (phones and Safari need them).
@@ -30,7 +30,7 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
 const OWNER = person(1, 'Boss', { isAdmin: true, staffRole: 'owner' });
 const STAFF = person(2, 'Stafford', { isAdmin: true, staffRole: 'admin' });
 const ALPHA = person(11, 'Alpha');
-const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
+const TRAILER = /<h1 aria-label="Coming soon\.\.\.\.">Coming soon/;
 
 (async () => {
   // ---- ON by default ----
@@ -108,8 +108,11 @@ const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
     // ---- The trailer page itself ----
     const page = pv.body;
     ok(/<video id="trailer" src="\/trailer\/TokenBlox_Trailer_v11_4K\.mp4"/.test(page), 'the page plays the owner\'s 4K trailer file');
-    for (const attr of ['autoplay', 'muted', 'loop', 'playsinline']) ok(new RegExp('<video[^>]*\\s' + attr + '[\\s>]').test(page), 'the video has ' + attr);
+    for (const attr of ['autoplay', 'loop', 'playsinline']) ok(new RegExp('<video[^>]*\\s' + attr + '[\\s>]').test(page), 'the video has ' + attr);
     ok(!/<video[^>]*\scontrols[\s>=]/.test(page), 'the video has no controls');
+    ok(!/<video[^>]*\smuted[\s>=]/.test(page) && /v\.volume=0\.4;/.test(page), 'sound is on by default, at 40% volume');
+    ok(/id="soundHint" hidden>[\s\S]*Tap for sound/.test(page) && !/<button/.test(page), 'no mute control; only a "Tap for sound" hint for browsers that block sound');
+    ok(/<img src="\/brand\/logo-144\.webp"/.test(page) && page.indexOf('logo-144') < page.indexOf('<h1'), 'the TokenBlox logo is top left');
     ok(page.indexOf('Coming soon....') < page.indexOf('<video'), '"Coming soon...." is above the video');
     ok(/overflow:hidden/.test(page) && /touch-action:none/.test(page), 'the page cannot scroll');
     ok(/<script nonce="[^"]+" data-page>/.test(page) && !/pfcsp/.test(page), 'the page script carries this response\'s CSP nonce');
@@ -156,6 +159,7 @@ const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
     const hook = await request('POST', '/api/kinguin/webhook', { headers: { 'Content-Type': 'application/json' } });
     ok(hook.status === hookOff.status && hook.body === hookOff.body && !/coming soon/i.test(hook.body), 'payment callbacks answer exactly as when OFF (' + hook.status + ')');
     ok((await request('GET', '/trailer/TokenBlox_Trailer_v11_4K.mp4', { headers: { Range: 'bytes=0-9' } })).status === 206, 'the video plays for visitors');
+    for (const asset of ['/brand/logo-144.webp', '/fonts/rubik-latin.woff2']) ok((await request('GET', asset, { binary: true })).status === 200, 'the page\'s ' + asset + ' loads for visitors while ON');
     // The owner keeps the normal website.
     for (const p of PAGES) { const r = await request('GET', p, { who: 'owner' }); ok(!TRAILER.test(r.body), 'owner ' + p + ' is the normal website while ON (' + r.status + ')'); }
     ok(/Turn Trailer Mode OFF/.test((await request('GET', '/admin/activity', { who: 'owner' })).body), 'the Owner window shows it ON (same setting)');
