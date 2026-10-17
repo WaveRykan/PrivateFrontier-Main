@@ -103,7 +103,7 @@ const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
     ok(!/<video[^>]*\scontrols[\s>=]/.test(page), 'the video has no controls');
     ok(page.indexOf('Coming soon....') < page.indexOf('<video'), '"Coming soon...." is above the video');
     ok(/overflow:hidden/.test(page) && /touch-action:none/.test(page), 'the page cannot scroll');
-    ok(/<script nonce="[^"]+">/.test(page) && !/pfcsp/.test(page), 'the page script carries this response\'s CSP nonce');
+    ok(/<script nonce="[^"]+" data-page>/.test(page) && !/pfcsp/.test(page), 'the page script carries this response\'s CSP nonce');
     ok(/media-src 'self'/.test(String(pv.headers['content-security-policy'] || '')), 'CSP allows the video from the site');
 
     // ---- The video, with byte ranges ----

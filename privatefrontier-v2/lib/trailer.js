@@ -76,7 +76,7 @@ video::-webkit-media-controls,video::-webkit-media-controls-enclosure,video::-we
 </style></head>
 <body><h1>Coming soon....</h1>
 <div class="stage"><video id="trailer" src="${VIDEO_URL}" autoplay muted loop playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback noplaybackrate" aria-label="TokenBlox trailer"></video></div>
-<script nonce="${CSP_MARK}">(function(){
+<script nonce="${CSP_MARK}" data-page>(function(){
 var v=document.getElementById('trailer');v.muted=true;v.defaultMuted=true;v.controls=false;
 function play(){if(v.paused||v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}}
 v.addEventListener('pause',function(){setTimeout(play,250);});
