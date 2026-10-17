@@ -33,6 +33,15 @@ const ALPHA = person(11, 'Alpha');
 const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
 
 (async () => {
+  // ---- ON by default ----
+  {
+    const store = require('../lib/store');
+    ok(store.normalizeDb({ settings: { maintenance: {} } }).settings.trailerMode.enabled === true, 'a database that never had the setting (the live site) gets Trailer Mode ON');
+    ok(store.normalizeDb({}).settings.trailerMode.enabled === true, '... also with no settings at all');
+    ok(store.normalizeDb({ settings: { trailerMode: { enabled: false } } }).settings.trailerMode.enabled === false, 'the owner turning it OFF is kept');
+    ok(store.normalizeDb({ settings: { trailerMode: { enabled: true } } }).settings.trailerMode.enabled === true, 'ON is kept');
+    ok(store.normalizeDb(store.defaultDb()).settings.trailerMode.enabled === false, 'a database made from scratch (tests, a new install) starts OFF');
+  }
   const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-trailer-'));
   let child = null;
   process.on('exit', () => { if (child && !child.killed) child.kill('SIGKILL'); try { fs.unlinkSync(path.join(SANDBOX, 'node_modules')); } catch {} try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch {} });
@@ -90,7 +99,7 @@ const TRAILER = /<h1>Coming soon\.\.\.\.<\/h1>/;
     for (const who of ['staff', 'alpha']) { const r = await flip(who, true); ok(r.status === 403, who + ' cannot turn Trailer Mode on (' + r.status + ')'); }
     const guestFlip = await flip(null, true);
     ok(guestFlip.status === 303 && /\/login/.test(guestFlip.location), 'a guest is sent to sign in, nothing changes');
-    ok(JSON.parse(fs.readFileSync(dbFile, 'utf8')).settings.trailerMode === undefined, 'refused attempts changed nothing');
+    { const tm = JSON.parse(fs.readFileSync(dbFile, 'utf8')).settings.trailerMode; ok(tm.enabled === false && !tm.updatedBy, 'refused attempts changed nothing'); }
     // The owner previews the trailer page while it is OFF; nobody else can.
     const pv = await request('GET', '/admin/trailer-mode/preview', { who: 'owner' });
     ok(pv.status === 200 && TRAILER.test(pv.body), 'the owner previews the trailer page');

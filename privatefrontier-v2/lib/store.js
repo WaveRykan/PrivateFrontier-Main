@@ -33,6 +33,10 @@ function defaultDb() {
     banAppealCases: [],
     settings: {
       platformFeePercent: 10,
+      // Trailer Mode (lib/trailer.js). A database made here (a new install, every test) starts
+      // with it saved OFF; a database that has never had the setting (the live site, made before
+      // Trailer Mode existed) gets it ON when it loads (normalizeDb), as the owner asked.
+      trailerMode: { enabled: false },
       // No free Tokens at sign-up (owner decision): every new account starts at 0.
       startingTestBalanceCents: 0,
       regions: ['EU', 'NA', 'ME'],
@@ -94,7 +98,9 @@ function normalizeDb(db) {
   for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways','banAppealCases']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
+  const trailerSaved = Boolean(db.settings && Object.prototype.hasOwnProperty.call(db.settings, 'trailerMode'));
   db.settings = { ...base.settings, ...(db.settings || {}) };
+  if (!trailerSaved) db.settings.trailerMode = { enabled: true, defaultedAt: new Date().toISOString() };
   db.settings.platformFeePercent = 10;
   db.settings.security = { ...base.settings.security, ...(db.settings.security || {}) };
   // Piece 11: sessions keep only a hash of the cookie value.

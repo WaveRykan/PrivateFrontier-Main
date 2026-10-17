@@ -2,6 +2,8 @@
 // and in the Owner window, both saving db.settings.trailerMode. While it is on, every visitor
 // except the owner gets one full-screen page: "Coming soon...." with the trailer playing on a
 // loop. The owner keeps the normal website and can preview the trailer page. Off: nothing changes.
+// ON by default: the live database, which has never had the setting, gets it ON when it loads
+// (lib/store.js normalizeDb); the owner's own choice is saved and always wins after that.
 //
 // The video is the owner's own file, served from disk (never uploaded through the site):
 // media/TokenBlox_Trailer_v11_4K.mp4 next to server.js (TokenBlox_Trailer_v11_4K, the same 4K
