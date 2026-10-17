@@ -44,7 +44,7 @@ const AUDIT_LABELS = {
   support_discord_room_missing: 'Discord room for a ticket was missing and is being recreated',
   account_standing_changed: 'changed a player standing', account_standing_expired: 'A time-limited standing ended',
   token_admin_adjustment: 'adjusted Tokens', token_purchase_requested: 'requested Tokens', token_request_approve: 'approved a Token request', token_request_reject: 'rejected a Token request',
-  maintenance_updated: 'changed maintenance switches', announcement_published: 'published an announcement',
+  maintenance_updated: 'changed maintenance switches', trailer_mode_updated: 'changed Trailer Mode', announcement_published: 'published an announcement',
   admin_user_ban: 'blocked a player', admin_user_unban: 'unblocked a player', staff_note_added: 'added a staff note',
   match_created: 'created a match', match_settled: 'settled a match'
 };
