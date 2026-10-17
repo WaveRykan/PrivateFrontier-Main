@@ -1302,6 +1302,7 @@ function adminPlatformPage(db,user,message=''){
         <small class="muted">Opened by Wallet → Buy → Additional payment options. Empty shows it as Coming soon.</small>
         <button class="primary" type="submit">Save links</button>
       </form>`:''}
+      ${require('./roles').isOwner(user)?require('./trailer').panel(db,esc,'platform'):''}
       ${require('./roles').isOwner(user)?discordPanel(db):''}
       <form class="panel stack" method="post" action="/admin/platform/maintenance">
         <div class="panel-head"><h3>Maintenance</h3><span>Feature-specific</span></div>

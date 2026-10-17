@@ -26,6 +26,7 @@ const tournamentSettings = require('./lib/tournamentSettings');
 const identity = require('./lib/identity');
 const roles = require('./lib/roles');
 const rolePreview = require('./lib/rolePreview');
+const trailer = require('./lib/trailer');
 const onboarding = require('./lib/onboarding');
 const banAppeals = require('./lib/banAppeals');
 const appealHelpers = require('./lib/appeals');
@@ -809,6 +810,11 @@ async function handler(req, res) {
   res.cspNonce = csp.newNonce();
   securityHeaders(req, res);
 
+  // Trailer Mode's video (lib/trailer.js): streamed with byte ranges, before HEAD becomes GET
+  // below so a HEAD never reads the file, and outside the request budgets like the site files
+  // (a phone asks for a video in many small pieces).
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname === trailer.VIDEO_URL) return trailer.serveVideo(req, res);
+
   // A HEAD request (uptime monitors, link checkers) gets the headers a GET would get, without the
   // body: Node drops the body of a HEAD response by itself. Before, every page answered HEAD with
   // 404 (status audit, October 2026). HEAD is a safe method, like GET, for every check below.
@@ -884,6 +890,32 @@ async function handler(req, res) {
     if (r.error) return redirect(res, '/admin/roles?msg=' + encodeURIComponent(r.error));
     saveDb(db);
     return redirect(res, '/admin');
+  }
+
+  // Trailer Mode (lib/trailer.js, owner only). The owner's own account (also while previewing a
+  // role) keeps the normal website; everyone else gets the trailer page instead of any page.
+  // Sign-in, sign-out, TokenBlox Bot and the payment callbacks keep working (trailer.openWhileOn).
+  const ownerHere = roles.isOwner(preAuth.realUser || preAuth.user);
+  if (trailer.isOn(db) && !ownerHere && !trailer.openWhileOn(pathname)) {
+    if (pathname.startsWith('/api/') || /json/i.test(String(req.headers.accept || ''))) return sendJson(res, 503, { message: 'TokenBlox is coming soon.' });
+    if (req.method === 'GET') return send(res, 200, trailer.page());
+    return redirect(res, '/');
+  }
+  if (req.method === 'GET' && pathname === '/admin/trailer-mode/preview') {
+    if (!preAuth.user) return redirect(res, '/login');
+    if (!ownerHere) return send(res, 403, views.errorPage({ status: 403, user: preAuth.user, title: 'Owner only', message: 'Only the owner can preview the trailer screen.' }));
+    return send(res, 200, trailer.page());
+  }
+  if (req.method === 'POST' && pathname === '/admin/trailer-mode') {
+    if (!preAuth.user) return redirect(res, '/login');
+    if (!roles.isOwner(preAuth.user)) return send(res, 403, views.errorPage({ status: 403, user: preAuth.user, title: 'Owner only', message: 'Only the owner can turn Trailer Mode on or off.' }));
+    const body = await parseBody(req);
+    const back = body.back === 'activity' ? '/admin/activity' : '/admin/platform';
+    if (body.enabled !== '1' && body.enabled !== '0') return redirect(res, back + '?msg=' + encodeURIComponent('Choose ON or OFF.') + '#trailer-mode');
+    const before = trailer.setMode(db, preAuth.user, body.enabled === '1');
+    audit(db, { actorUserId: preAuth.user.id, action: 'trailer_mode_updated', targetType: 'platform', targetId: 'trailer_mode', before, after: { enabled: body.enabled === '1' } });
+    saveDb(db);
+    return redirect(res, back + '?msg=' + encodeURIComponent(body.enabled === '1' ? 'Trailer Mode is ON. Visitors now see only the trailer; you keep the normal website.' : 'Trailer Mode is OFF. The website works normally for everyone.') + '#trailer-mode');
   }
 
   // Country restrictions (lib/countries.js): a country where the website is blocked still

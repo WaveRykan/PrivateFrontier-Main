@@ -152,6 +152,7 @@ function activityPage(db, user, filters = {}, message = '') {
   return base.layout({ title: 'Owner window', user, active: 'admin', body: `<main class="app-shell admin-shell activity-page">${notice(message)}
     ${head(user, 'Owner window', 'Everything everyone does on TokenBlox, newest first: staff decisions, player actions, money and matches. Any staff decision with <b>Change decision</b> can be undone or changed.')}
     ${base.adminNav('activity', db, user)}
+    ${roles.isOwner(user) ? require('./trailer').panel(db, esc, 'activity') : ''}
     <section class="staff-cards">${staffCards}</section>
     <form class="filter-bar" method="get" action="/admin/activity">
       <select name="who" aria-label="Who"><option value="all">Everyone</option><option value="staff" ${who === 'staff' ? 'selected' : ''}>All staff</option><option value="players" ${who === 'players' ? 'selected' : ''}>Players only</option>${staffOptions}</select>

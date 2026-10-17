@@ -16,3 +16,4 @@ data/*.before-restore-*
 
 # Uploaded files (support tickets, match chat proof) are player data, never committed
 data/uploads/
+
