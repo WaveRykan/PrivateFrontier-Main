@@ -4,7 +4,8 @@
 // loop. The owner keeps the normal website and can preview the trailer page. Off: nothing changes.
 //
 // The video is the owner's own file, served from disk (never uploaded through the site):
-// TRAILER_VIDEO_FILE, or media/TokenBlox_Trailer_v11_4K.mp4 next to server.js.
+// media/TokenBlox_Trailer_v11_4K.mp4 next to server.js (TokenBlox_Trailer_v11_4K, the same 4K
+// 60 fps cut at about 13 Mbit/s so it fits in git and streams on phones), or TRAILER_VIDEO_FILE.
 const fs = require('fs');
 const path = require('path');
 const { CSP_MARK } = require('./csp');

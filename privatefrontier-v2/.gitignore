@@ -17,5 +17,3 @@ data/*.before-restore-*
 # Uploaded files (support tickets, match chat proof) are player data, never committed
 data/uploads/
 
-# Trailer Mode video (lib/trailer.js): the owner's own file, too large for git (GitHub refuses files over 100 MB)
-media/
